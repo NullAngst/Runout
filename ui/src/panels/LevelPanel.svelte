@@ -27,7 +27,11 @@
     <button class="switch" class:on={c.level.enabled} aria-label="toggle" title={c.level.enabled ? 'Turn leveling off' : 'Turn leveling on'}
       onclick={() => ch('Leveling', (c) => (c.level.enabled = !c.level.enabled))}></button>
   </div>
-  <p class="muted small">Each track is measured in LUFS, gained to the target, and run through a true-peak limiter. The output never goes over the ceiling.</p>
+  {#if c.level.enabled}
+    <p class="muted small">Each track is measured in LUFS, gained to the target, and run through a true-peak limiter. The output never goes over the ceiling. Album mode moves the whole set by one gain, so the level between songs stays as captured.</p>
+  {:else}
+    <p class="muted small">Off: every track plays and exports at its captured level, with no gain, no limiter and nothing turned down. Switch on to level to a loudness target. The settings below are kept either way.</p>
+  {/if}
 
   <div class="row">
     <button class:on={c.level.mode === 'track'} title="Every track hits the same target" onclick={() => ch('Level mode', (c) => (c.level.mode = 'track'))}>Track mode</button>

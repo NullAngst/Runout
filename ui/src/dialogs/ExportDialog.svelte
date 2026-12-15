@@ -42,6 +42,13 @@
           <label class="col"><span>{lab}</span><input type="text" bind:value={(p.album as any)[k]} /></label>
         {/each}
       </div>
+      <div class="infogrid">
+        <label class="col" title="What it was released as, for the info file. Free text: 6LP, 4LP 180G Black Vinyl, 2CD, a Discogs link. Left out of the info file when empty.">
+          <span>Format</span><input type="text" bind:value={p.album.format} placeholder="e.g. 4LP 180G Black Vinyl, or a Discogs link" /></label>
+        <label class="col" title="How it got from the source to these files, for the info file. Left out when empty.">
+          <span>Lineage</span><input type="text" bind:value={p.album.lineage} placeholder="e.g. Technics SL-1200 -> AT-OC9 -> RME ADI-2 -> Runout -> FLAC" /></label>
+      </div>
+      <p class="muted small">Artist, Album, Format and Lineage head the info file (Runout report.txt) next to the tracks, with the runtime, and every track's hash and what was done to it.</p>
       <table class="grid">
         <thead><tr><th style="width:52px">No.</th><th>Title</th><th>File name</th></tr></thead>
         <tbody>
@@ -76,6 +83,7 @@
 <style>
   .wide { width: min(900px, 94vw); }
   .albumgrid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+  .infogrid { display: grid; grid-template-columns: 1fr 2fr; gap: 8px; margin-bottom: 4px; }
   .numin { width: 52px; }
   .w { width: 100%; }
   .missing { border-color: var(--attention); }

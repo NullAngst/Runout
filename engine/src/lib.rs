@@ -6,8 +6,12 @@ pub mod audio;
 pub mod batch;
 pub mod auto;
 pub mod chain;
+pub mod checksums;
+pub mod cuts;
 pub mod dsp;
 pub mod export;
+pub mod flac_write;
+pub mod info_file;
 pub mod level;
 pub mod media;
 pub mod ops;
@@ -16,6 +20,7 @@ pub mod project;
 pub mod render;
 pub mod selftest;
 pub mod tiles;
+pub mod verify;
 
 #[derive(Debug, Clone)]
 pub enum Error {
@@ -23,6 +28,8 @@ pub enum Error {
     Decode(String),
     Encode(String),
     Project(String),
+    /// An exported file failed its read-back check.
+    Verify(String),
     Cancelled,
 }
 
@@ -33,6 +40,7 @@ impl std::fmt::Display for Error {
             Error::Decode(s) => write!(f, "could not read audio: {s}"),
             Error::Encode(s) => write!(f, "could not write: {s}"),
             Error::Project(s) => write!(f, "{s}"),
+            Error::Verify(s) => write!(f, "export check failed: {s}"),
             Error::Cancelled => write!(f, "cancelled"),
         }
     }

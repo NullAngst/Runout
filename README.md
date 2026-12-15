@@ -2,7 +2,7 @@
 
 Runout is an offline Linux desktop app that takes records, tapes and digital sources from raw capture to clean, level-matched, tagged FLAC files, for one person at a desk with a turntable, a tape deck or a DAT machine.
 
-Capture or import, split into tracks, clean, level, export. Click and crackle repair, hiss reduction, hum and rumble removal, wow and flutter correction, azimuth alignment, dropout repair, noise reduction decoding, bit-perfect digital capture, loudness matching and tagging. It is non-destructive: source audio is never touched, the project stores settings, and audio is rendered on playback and on export. It is a restoration tool. It is not a DAW.
+Capture or import, split into tracks, clean, level if you want it, export. Click and crackle repair, hiss reduction, hum and rumble removal, wow and flutter correction, azimuth alignment, dropout repair, noise reduction decoding, bit-perfect digital capture, loudness matching and tagging. It is non-destructive: source audio is never touched, the project stores settings, and audio is rendered on playback and on export. It is a restoration tool. It is not a DAW.
 
 It ships as an AppImage, built by GitHub Actions. There is also a headless `runout` command for batch work and for CI.
 
@@ -10,7 +10,9 @@ It ships as an AppImage, built by GitHub Actions. There is also a headless `runo
 
 **Input.** Record straight from the source with auto-stop at the end (the run-out groove, the end of the tape, or digital silence), import WAV, FLAC, AIFF, OGG or MP3 files (one per side works best), or import a folder of tracks that are already split. Folder import reads disc and track tags, falls back to natural filename order (`2 - Song.flac` before `10 - Song.flac`), treats subfolders like `Disc 1` as discs, and asks whether the files are Raw or already Cleaned. A capture that passes 4 GB switches to RF64 on its own, so a long reel at 96 kHz never hits the WAV size limit.
 
-**Split.** Nothing splits by itself. A capture or an import arrives as one track per side (or program, reel, tape), and you split it. Press M while listening to drop a boundary at the playhead, drag boundaries, add, merge and delete tracks, or press the Auto-split button, which runs the medium's strategy: silence for records, gaps relative to the hiss floor for tape, program changes for 8-track, fixed-length chapters for long recordings. Short automatic fades at each boundary (50 ms in, 500 ms out). A tracklist lookup on MusicBrainz fills in titles, filtered by the medium's format, and can snap boundaries to the track lengths.
+**Split.** Nothing splits by itself, ever. A capture or an import arrives as one track per side (or program, reel, tape), and you put the boundaries in: press M while listening to drop one at the playhead, select a stretch and press T, drag boundaries, merge and delete tracks. There is no auto-split button. Track edges play as captured: no fade, no mute, so a live recording runs straight through every track change. Fades at track edges are an option in the Split step (50 ms in, 500 ms out to start with, per track after that). A tracklist lookup on MusicBrainz fills in titles, filtered by the medium's format, and can snap boundaries to the track lengths.
+
+**Cut.** Select a stretch on the waveform and press Delete (or K, or Ctrl+X) to take it out: a cough, a dropout, a bad splice, a tuning break. Export removes it with a 20 ms crossfade and playback jumps over it. Cuts are listed in the Split step, where Put back undoes one, and they show hatched on the timeline.
 
 **Clean.** A fixed chain, in this order, because the order is part of the result. The medium decides which stages show; vinyl shows exactly what Runout always had.
 
@@ -37,7 +39,7 @@ Digital media get their own short chain: error repair, de-emphasis, manual repai
 
 Every stage has an Auto button where one makes sense. Any track can get its own settings. A/B switches between original and processed at the same playhead, and Listen to removed plays only what the chain took out. If you hear music in it, a setting is too aggressive.
 
-**Level.** Each track is measured in LUFS (ITU-R BS.1770), gained to a target (default -14 LUFS) and run through a 4x oversampled true-peak limiter with a hard ceiling (default -1.0 dBTP). The limiter may take at most 3 dB off a peak by default; a track that needs more stops short of the target instead of getting squashed, and the report flags it. Track mode or album mode.
+**Level.** Off by default: every track plays and exports at its captured level, with no gain and no limiter. Switch it on in the Level step and each track is measured in LUFS (ITU-R BS.1770), gained to a target (-14 LUFS to start with) and run through a 4x oversampled true-peak limiter with a hard ceiling (-1.0 dBTP). The limiter may take at most 3 dB off a peak by default; a track that needs more stops short of the target instead of getting squashed, and the report flags it. Track mode or album mode. For a live recording, album mode is the one that keeps the crowd at the same level from song to song.
 
 **Export.** Tagged FLAC per track into `~/Music/Runout`, laid out by the project's kind:
 
@@ -47,15 +49,45 @@ Every stage has an Auto button where one makes sense. Any track can get its own 
 | Mixtape | Compilations, radio rips, mixes | `Mixtapes/{title}/{track:02}. {artist} - {title}.flac` |
 | Recording | Dictation, family tapes, airchecks, lectures | `Recordings/{date} {title}/{part:02}. {title}.flac` |
 
-Vinyl is 16-bit with TPDF dither by default, tape is 24-bit, digital keeps the source's word length. The untouched raw capture of each side goes in `Raw/` as WAV. Cover art is embedded and saved as `cover.jpg`. Files get a `MEDIA` tag (Vinyl, Cassette, Reel-to-reel, DAT and so on) and, where they say something, `RUNOUT_MEDIUM`, `RUNOUT_SPEED`, `RUNOUT_NR` and `RUNOUT_DECK`. A processing report lists every track's settings, clicks and dropouts repaired, noise floor and loudness before and after, and true peak, and a `preset.json` beside it records the medium, condition and deck the export used. After export, every file is measured again; anything over the ceiling is re-rendered with a lower ceiling.
+Vinyl is 16-bit with TPDF dither by default, tape is 24-bit, digital keeps the source's word length. The untouched raw capture of each side goes in `Raw/` as WAV. Cover art is embedded and saved as `cover.jpg`. Files get a `MEDIA` tag (Vinyl, Cassette, Reel-to-reel, DAT and so on) and, where they say something, `RUNOUT_MEDIUM`, `RUNOUT_SPEED`, `RUNOUT_NR` and `RUNOUT_DECK`. An info file, `Runout report.txt`, goes with them, laid out like this:
 
-**Extras.** Batch mode for folders, condition presets per medium (Clean modern pressing, Light wear, Played-to-death 70s LP for records, Clean, Worn and Rough for tape, plus your own), deck profiles, a 20-second capture level check, five themes, the headless CLI, the before/after report, and crash recovery (autosave every 30 seconds, and a capture in progress is recovered up to the last second written).
+```
+======================================================================
+                   The Band - Live at the Hall 1979
+======================================================================
+
+Artist...............: The Band
+Album................: Live at the Hall 1979
+Format...............: 4LP 180G Black Vinyl
+Lineage..............: Technics SL-1200 -> AT-OC9 -> RME ADI-2 -> Runout -> FLAC
+Runtime..............: 01:12:09
+
+======================================================================
+                             Tracklisting
+======================================================================
+
+01. Opening - 4:21
+  SHA256: 36cabb56c6e0ed312dac42e917ba6fd09e6b63649d620538492fda4f890fb0e7
+  Chain: rumble 20 Hz 24 dB/oct, declick 13.0 dB/2.0 ms, decrackle 10.5 dB, denoise 6.0 dB, smoothing 50%
+  Clicks repaired: 12, crackle ticks: 2
+  Noise floor: -29.5 -> -29.6 dBFS (0.1 dB lower)
+  Loudness: -20.5 LUFS -> -20.5 LUFS (gain +0.0 dB), LRA 2.0 LU
+  True peak: -16.96 dBTP -> -16.96 dBTP, limiter at most 0.0 dB
+```
+
+Artist and Album come from the export fields. Format and Lineage are free text you fill in the Export dialog (or the Export step): `6LP`, `4LP 180G Black Vinyl`, a Discogs link, whatever says what it is. Each is left out when empty. Every track gets its file's SHA-256, the same one `checksums.sha256` holds, and tape stages, cuts and limiter notes add their own lines when they did something. A Notes section after the tracklisting says how the export was made: medium, leveling, output format, track edges, verification. A `preset.json` beside it records the medium, condition and deck the export used. After export, every file is measured again; with leveling on, anything over the ceiling is re-rendered with a lower ceiling.
+
+**Export verification.** Every exported file is read back and checked before it counts. A FLAC is written under a temporary name, tagged, then decoded start to finish by claxon, a second FLAC decoder separate from the encoder: every frame header CRC and frame CRC, the length STREAMINFO declares, the frame sizes, the MD5 of the audio, and every decoded sample against the samples that went in. Only a file that passes gets its real name; one that fails is written again from scratch, and if it fails twice the export stops with the reason. Raw WAVs are compared byte for byte with the capture they were copied from. Last, `checksums.sha256` goes in the album folder, covering every file the export wrote, so `sha256sum -c checksums.sha256` from that folder (or Check files in the Export step, or `runout check`) proves nothing changed later.
+
+Why? Earlier versions could write a damaged FLAC. The encoder picked how to compress each block from an estimate that falls apart on loud 24-bit material, so some blocks came out many times bigger than plain PCM, sometimes too big for the size field in the file header. Some players stop halfway through a file like that, some stutter, some play it fine. A long loud 24-bit export could also run the machine out of memory partway through writing. Frames are now sized by an exact count and capped at plain PCM, and the check above catches anything else. Check files reads back old exports too, so you can find the bad ones.
+
+**Extras.** Batch mode for folders, condition presets per medium (Clean modern pressing, Light wear, Played-to-death 70s LP for records, Clean, Worn and Rough for tape, plus your own), deck profiles, a 20-second capture level check, themes, the headless CLI, the before/after report, and crash recovery (autosave every 30 seconds, and a capture in progress is recovered up to the last second written).
 
 The app never touches the network unless you press Look up tracklist.
 
 ## Media
 
-Every project has one medium, picked when you create it and changeable later with the Medium button (Ctrl+M). The medium decides the capture path, how speed is expressed, which stages show in the Clean panel, the split strategy, the side naming and the export kind. Projects from before the media expansion open as Vinyl LP, unchanged.
+Every project has one medium, picked when you create it and changeable later with the Medium button (Ctrl+M). The medium decides the capture path, how speed is expressed, which stages show in the Clean panel, the side naming and the export kind. Projects from before the media expansion open as Vinyl LP. Changing the medium never switches leveling back on.
 
 | Family | Media |
 |---|---|
@@ -84,7 +116,7 @@ Deck profiles live in Settings. Measure fills one in from the open project: capt
 - **Noise reduction.** Switch the deck's own NR off, capture the tape undecoded, then switch DNR on in Runout. Why? Plenty of decks decode badly: misaligned heads, drifted calibration, tired chips. The raw stays encoded, so you can redo the decode with other settings any time and A/B it. B-type targets tapes recorded with Dolby B. It is a model of B-type behavior built from the published encode curves, not the original circuit. It needs the tape's reference level in dBFS: Auto reads it from a level tone at the head of the tape, otherwise you type it in. A 2 dB miscalibration is audible as dull or spitty treble. dbx II needs no calibration.
 - **Wow and flutter** needs a stable reference recorded on the tape: mains hum that got onto it when it was made, or a test tone. Without one it does nothing and says so. Hum from your own capture chain is rock steady and useless as a reference; Runout spots that and tells you. With a 3150 Hz tone it also reports weighted wow and flutter. The weighting follows IEC 60386 approximately, so treat it as a close reading, not a lab certificate.
 - **Speed.** A deck profile, a reference tone at the head of the tape, or a known length (select a track, type `3:41` under Known length) all set the same speed trim.
-- **8-track.** Press Find program changes in the Split step. When a song runs through a change, Runout offers to join the halves with a short crossfade, and you confirm each one.
+- **8-track.** Press Find program changes in the Split step. It lists them and splits nothing: put a boundary at each one you want with Boundary here. When a song runs through a change, Join puts the halves back together with a short crossfade.
 - **Overlays.** Speed, azimuth and dropout maps show under the waveform once Analyze has run; toggle them in the timeline header. `[` and `]` hop between every event in view: clicks, dropouts, errors, program changes.
 
 ### Record notes
@@ -98,7 +130,9 @@ Digital media capture through the ALSA hw device directly, bypassing PipeWire an
 
 ## Themes
 
-Five themes: Verdigris (the default, the palette Runout always had), Light, Dark, Kawaii Light and Kawaii Dark. Pick one in Settings (Ctrl+,). It switches live and is remembered. Themes change colors, corner radius and fonts only, never the layout. The Kawaii themes use Nunito, bundled with its OFL licence in `ui/src/assets/fonts/`, since the app works offline. Every text and background pair passes WCAG AA, checked by a test.
+The look follows AUD_2_SBD: a top bar with Undo, Redo, Save, New project and Open project, the five steps as big buttons with a line each saying where they stand, Back and Next at the bottom, a status line with a progress bar, Play with Original and Cleaned and "Hear only what is removed" under the timeline, and every setting as a slider with a number box you can type into.
+
+Themes: System (the default: Light or Dark, following the desktop), Light, Dark, Verdigris (the palette Runout had before), Kawaii Light and Kawaii Dark. Light and Dark use AUD_2_SBD's colors: neutral greys, a blue highlight, a blue waveform, a red playhead and amber selections and boundaries. Pick one in Settings (Ctrl+,). It switches live and is remembered; settings saved by an older version with Verdigris, the old default, move to System once. Themes change colors, corner radius and fonts only, never the layout. The Kawaii themes use Nunito, bundled with its OFL licence in `ui/src/assets/fonts/`, since the app works offline. Every text and background pair passes WCAG AA, checked by a test.
 
 ## Getting the AppImage
 
@@ -117,10 +151,14 @@ That's it. It bundles WebKitGTK, so it's big, roughly 80 to 120 MB. It runs on a
 
    DO NOT MOVE OR RENAME ANYTHING INSIDE THE `.runout` FOLDER BY HAND. The project points at `captures/Side A.wav` and friends by path; break that and the project opens with no audio. Moving the whole `.runout` folder is fine.
 2. **Capture/Import.** Pick your input. My AT-LP120XUSB shows up as a USB Audio device and my Onkyo cassette deck goes into a line input over RCA; the app remembers the device per capture path. It depends on your setup. Press **Capture level check** (C), play the loudest part for 20 seconds, and read the headroom. Then **Record Side A** (Ctrl+R), flip, record Side B. The record button follows the medium's naming: Side A/B, Program 1 to 4, Reel 1, Tape.
-3. **Split.** Each side arrives as one track. Press M where a song ends while listening, or press the Auto-split button and check the boundaries. **Look up tracklist** (Ctrl+L) if MusicBrainz knows the release.
+3. **Split.** Each side arrives as one track. Press M where a song ends while listening. **Look up tracklist** (Ctrl+L) if MusicBrainz knows the release. Select anything you want gone and press Delete to cut it.
 4. **Clean.** Press **Analyze** (Ctrl+Enter). That fills the click and dropout maps, measures the wow and azimuth curves when those stages are on, and fills the loudness numbers. Listen, flip A/B (A), and check Listen to removed (R). Use `[` and `]` to hop between events.
-5. **Level.** Track mode at -14 LUFS is the default. Analyze again if you changed settings.
-6. **Export** (Ctrl+E). Albums and mixtapes need every title filled in before export starts. Recordings name untitled parts Part 1, Part 2 and so on.
+5. **Level.** Off unless you switch it on. Analyze again if you changed settings.
+6. **Export** (Ctrl+E). Albums and mixtapes need every title filled in before export starts. Recordings name untitled parts Part 1, Part 2 and so on. Every file is read back and checked, and `checksums.sha256` is written next to them.
+
+### Projects from older versions
+
+Open them with Open project (Ctrl+O), the same as any other. Everything they had comes in and the controls show it: tracks, titles, cleaning settings, repairs, the noise profile, export settings. Two things change to the new defaults, and a dialog says so: fades at track edges go off (each track keeps its fade times in case you switch them back on) and leveling goes off (its mode and target stay). The project file as it was is kept as `project.v2.json` (or `v1`) in the project folder before anything is saved over it. Then export again: the new export is read back and checked, with a checksums file.
 
 Press `?` in the app for every keyboard shortcut.
 
@@ -150,11 +188,14 @@ runout process --batch --preset light-wear ~/Music/Old/
 # already cleaned rips: no restoration, no leveling, new tags only, audio bit for bit
 runout process --cleaned ~/Music/Old/Album/
 
-# two sides recorded elsewhere, split on silence
-runout process --artist "Artist" --album "Album" --year 1979 side_a.wav side_b.wav
+# two sides recorded elsewhere, split on silence, leveled to -14 LUFS, faded at the edges
+runout process --split --level --fades --artist "Artist" --album "Album" --year 1979 side_a.wav side_b.wav
 
-# a Type II cassette played on a profiled deck, kept as one track per side
-runout process --medium cassette-type-ii --deck onkyo --preset cassette-worn --no-split side_a.wav side_b.wav
+# a Type II cassette played on a profiled deck, one track per side, as captured
+runout process --medium cassette-type-ii --deck onkyo --preset cassette-worn side_a.wav side_b.wav
+
+# read back every FLAC under a folder, and check its checksums file
+runout check ~/Music/Runout/Artist/
 
 # was this DAT capture bit-perfect?
 runout verify dat_tape.wav
@@ -164,7 +205,7 @@ runout presets
 runout media
 ```
 
-The CLI still splits files on its own, since there is no one to press a button. `--no-split` turns that off. Exports go to `~/Music/Runout` unless you pass `--out`.
+Like the app, the CLI plays everything as captured: no splitting, no leveling, no fades. `--split`, `--level` and `--fades` ask for each one. Exports go to `~/Music/Runout` unless you pass `--out`, and every export is read back and checked the same way the app's is.
 
 ## Building from source
 
@@ -197,7 +238,7 @@ The CLI still splits files on its own, since there is no one to press a button. 
    npm install
    ```
 
-4. Run the engine tests, which check the DSP against the reference clips in `tests/`, vinyl against the goldens in `engine/tests/golden/`, and the media checks:
+4. Run the engine tests, which check the DSP against the reference clips in `tests/`, vinyl against the goldens in `engine/tests/golden/`, the media checks, and export verification:
 
    ```
    cargo test --release -p runout-engine
@@ -224,20 +265,23 @@ Now the AppImage is built, vinyl renders bit for bit as it did before the media 
 
 ### The vinyl goldens
 
-`engine/tests/golden/` holds what Runout did to vinyl before the media expansion: export hashes, tags, report numbers and self-test values, recorded once from the unmodified code. The regression tests check every build against them.
+`engine/tests/golden/` holds what Runout did to vinyl before the media expansion: export hashes, tags, report numbers and self-test values, recorded once from the unmodified code. The regression tests check every build against them. Splitting, leveling and track fades were on by default when they were recorded and are opt-in now, so the test asks for them explicitly; the audio still has to come out bit for bit the same.
 
 NEVER REGENERATE THE GOLDENS. If a vinyl golden fails, the code is wrong, not the golden. Regenerating them from changed code makes the no-regression test prove nothing.
 
-### Releases
+### Making a release
 
-Push a tag and Actions does the rest:
+Nothing builds or releases on a push or a tag push. Pushes to main and pull requests only run the checks in `.github/workflows/checks.yml` (engine tests, the UI type check, app tests and the self-test).
 
-```
-git tag v0.2.0
-git push origin v0.2.0
-```
+1. Add an entry for the release at the top of `changes.md`, since the build uses the newest entry as the release notes.
+2. Bump the version in `package.json`, `app/tauri.conf.json` and the three `Cargo.toml` files (engine, app, cli).
+3. On GitHub, go to Releases and press Draft a new release.
+4. Under Choose a tag, type a new tag like `V1.2.0` and pick Create new tag on publish.
+5. Give it a title and publish it. The notes can stay empty; the build fills them in.
+6. Go to Actions and click the Build AppImage workflow.
+7. Press Run workflow, pick the tag you just made under "Use workflow from", and run it.
 
-The workflow in `.github/workflows/build.yml` installs the build packages, runs the engine tests, builds the AppImage, runs the app tests and `runout --self-test`, and attaches the AppImage to the release for that tag. Run it by hand from the Actions tab to get the AppImage as a build artifact without making a release. Everything is done from the GitHub web UI, no `gh` needed.
+The workflow in `.github/workflows/build.yml` stops with a clear message if it was run on a branch instead of a tag, or if no release exists for that tag yet. Otherwise it installs the build packages, runs the engine tests, builds the AppImage, runs the app tests and `runout --self-test`, attaches the AppImage to that release with `gh release upload --clobber` (so running it again on the same tag replaces the file), and sets the release notes from the newest entry in `changes.md`.
 
 It builds on `ubuntu-22.04`, the oldest runner GitHub still offers, since the AppImage only runs where glibc is at least as new as the build machine's. That runner is in deprecated support until 17 April 2027. After that, change `runs-on` to `ubuntu-24.04`.
 
@@ -248,8 +292,10 @@ Nothing is pinned. There is no `Cargo.lock` or `package-lock.json` in the repo, 
 - **Wayland and AMD.** On Linux, Tauri draws through WebKitGTK, which has a history of blank or flickering windows on some AMD and Wayland setups. The app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` at startup, the known workaround, and all heavy drawing (waveform, spectrogram, overlays) happens in Rust, so the web view only shows pictures. KDE Plasma on Wayland is the primary test target. If WebKitGTK still proves unworkable, the plan is to swap the UI layer for Slint and keep the engine.
 - **Real-time preview.** Playback renders the whole chain in 1 second blocks ahead of the playhead on all cores. Change a setting and it re-renders from the playhead; you hear the change within about a quarter second. The self-test measures the vinyl chain at about 29x real time and the full tape chain (wow, azimuth, NR decode, dropouts) at about 20x at 96 kHz, both on 2 threads, so a 16-thread desktop has plenty of headroom. If rendering ever falls behind, playback pauses with a warning instead of stuttering.
 - **Wow and azimuth curves come from Analyze** and are stored in the project's `analysis/` folder. Preview only applies them. If those files go missing, the project still opens and Analyze rebuilds them.
-- **Leveling in preview** uses the gains from the last Analyze. Until you analyze, preview plays at unity gain with the limiter on, and the track list marks tracks that are stale.
-- **Folder imports get no automatic fades**, since those files are already trimmed and fading them would clip gapless albums. Set fades per track if you want them.
+- **Leveling in preview**, when it is on, uses the gains from the last Analyze. Until you analyze, preview plays at unity gain with the limiter on, and the track list marks tracks that are stale.
+- **Folder imports start with no fade times**, since those files are already trimmed and fading them would clip gapless albums. With track fades switched on, set them per track if you want them.
+- **Cuts in preview** jump straight over the cut; export crossfades across it, so the export is the smoother of the two.
+- **Very loud 24-bit blocks** that FLAC's predictors cannot shrink are stored as plain PCM inside the FLAC. The report says how many frames that was. The file is still a normal, valid FLAC.
 - **Cleaned imports and digital captures pass through bit for bit**: no DC filter, no fades, no dither. Turning any stage on for that file brings the full path back.
 - **Dropouts longer than the repair limit** (300 ms by default) are flagged, not repaired. Short ones are rebuilt; longer ones get their level back but not their lost treble.
 - **Print-through** has no automatic stage. Select the echo and use a manual repair.
@@ -263,12 +309,14 @@ Nothing is pinned. There is no `Cargo.lock` or `package-lock.json` in the repo, 
 ## Layout
 
 ```
-engine/   all DSP, the media and project model, file I/O, export (one crate, shared)
+engine/   all DSP, the media and project model, file I/O, export and its read-back check (one crate, shared)
 cli/      the headless runout command
 app/      the Tauri shell: commands, playback, capture (analog and S/PDIF), MusicBrainz lookup
 ui/       the Svelte front end and its themes
 tests/    short reference clips: synthetic clicks and hum on a sine sweep
 ```
+
+`changes.md` lists every release; `maintenance.md` is the check to run every couple of months.
 
 Regenerate the reference clips with `runout gen-test-clips tests`. It also writes `tape_clip.wav`, the 96 kHz tape signal the self-test builds in memory (wow, azimuth error, B-type encoding, dropouts), for listening to or trying the tape stages by hand.
 

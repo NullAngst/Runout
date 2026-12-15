@@ -72,7 +72,7 @@ pub fn apply_joins(p: &Project, t: &Track, buf: &mut Vec<Vec<f32>>, start: i64) 
         .map(|j| {
             let a = s.fx.to_processed(chain, j.start_s * rate).round() as i64 - start;
             let b = s.fx.to_processed(chain, j.end_s * rate).round() as i64 - start;
-            (a, b, ((j.xfade_ms.max(1.0) / 1000.0) as f64 * rate) as usize)
+            (a, b, (j.xfade_ms.max(1.0) as f64 / 1000.0 * rate).round() as usize)
         })
         .filter(|(a, b, _)| b > a)
         .collect();
@@ -155,7 +155,8 @@ pub fn analyze_track(p: &Project, t: &Track, src: &SourceAudio) -> Option<Analys
     }
     let len = ta.out.first().map(|c| c.len()).unwrap_or(len);
     if !pass {
-        level::apply_fades(&mut ta.out, 0, len, ms(rate, t.fade_in_ms), ms(rate, t.fade_out_ms));
+        let (fi, fo) = p.fades_of(t);
+        level::apply_fades(&mut ta.out, 0, len, ms(rate, fi), ms(rate, fo));
     }
     let (before, _) = loudness::measure(&ta.out, rate);
     let noise_before = ta.pre.as_ref().map(|x| loudness::noise_floor_db(x, rate)).unwrap_or(-120.0);
@@ -255,7 +256,8 @@ pub fn render_final_at(p: &Project, t: &Track, src: &SourceAudio, ceiling_fix_db
     let rate = src.rate;
     apply_joins(p, t, &mut ta.out, start);
     let len = ta.out.first().map(|c| c.len()).unwrap_or(len);
-    level::apply_fades(&mut ta.out, 0, len, ms(rate, t.fade_in_ms), ms(rate, t.fade_out_ms));
+    let (fi, fo) = p.fades_of(t);
+    level::apply_fades(&mut ta.out, 0, len, ms(rate, fi), ms(rate, fo));
     let out_rate = export_rate_for(p, s);
     let mut audio = if out_rate != rate { resample_to(&ta.out, rate, out_rate) } else { ta.out };
     if p.export.channels > 0 {
@@ -325,7 +327,8 @@ pub fn render_play_block(p: &Project, source_id: u64, src: &SourceAudio, start: 
         let buf_src = r.as_ref().map(|x| &x.out).unwrap_or(&base.out);
         let mut seg: Vec<Vec<f32>> = match_channels(buf_src.clone(), chs);
         if !pass {
-            level::apply_fades(&mut seg, ts - a, tl, ms(rate, t.fade_in_ms), ms(rate, t.fade_out_ms));
+            let (fi, fo) = p.fades_of(t);
+            level::apply_fades(&mut seg, ts - a, tl, ms(rate, fi), ms(rate, fo));
             let gain = p.gain_for(t);
             level::apply(&mut seg, rate, &chain.level, gain.gain_db, t.analysis.as_ref().map(|x| x.ceiling_fix_db).unwrap_or(0.0));
         }

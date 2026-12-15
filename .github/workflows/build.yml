@@ -1,18 +1,35 @@
+# Builds the AppImage and attaches it to an existing release, with the
+# release notes taken from that version's entry in changes.md.
+# Run it by hand: Actions > Build AppImage > Run workflow > pick the release
+# tag under "Use workflow from". It never runs on a push or a tag push.
 name: Build AppImage
 
-# A pushed tag like v0.1.0 builds the AppImage and attaches it to a GitHub
-# Release. Running it by hand from the Actions tab builds the AppImage as a
-# downloadable artifact without making a release.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check this run is on a tag that has a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            printf 'This run is on the branch "%s". Pick the release tag under "Use workflow from", not a branch.\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            printf 'No release exists for tag %s. Create the release on the Releases page first, then run this again.\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          printf 'Building for release %s\n' "$GITHUB_REF_NAME"
+
   appimage:
+    needs: preflight
     # The oldest Ubuntu runner GitHub still offers, since the AppImage only runs
     # on systems with a glibc at least as new as the build machine's.
     # ubuntu-22.04 is in deprecated support until 17 April 2027; after that,
@@ -34,7 +51,7 @@ jobs:
         with:
           node-version: lts/*
 
-      - name: Engine tests (DSP against the reference clips, the vinyl goldens, the media checks)
+      - name: Engine tests (DSP against the reference clips, the vinyl goldens, the media checks, export verification)
         run: cargo test --release -p runout-engine
 
       - name: Install npm packages
@@ -43,21 +60,25 @@ jobs:
       - name: Build the AppImage
         run: npm run tauri build -- --bundles appimage
 
-      - name: App tests (the playback loop scheduler, the IEC958 status parser)
+      - name: App tests (the playback scheduler, the IEC958 status parser)
         run: cargo test --release -p runout-app
 
       - name: Smoke test (vinyl, tape and digital chains on generated signals)
         run: cargo run --release -p runout -- --self-test
 
-      - name: Upload the AppImage as a build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Runout-AppImage
-          path: target/release/bundle/appimage/*.AppImage
-          if-no-files-found: error
+      - name: Release notes from changes.md
+        # the newest entry: from the first dated line up to the next one
+        run: |
+          awk '/^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9] - /{n++} n==1' changes.md > "$RUNNER_TEMP/notes.md"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            printf 'changes.md has no dated entry to use as release notes.\n' >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/notes.md"
 
-      - name: Attach to the release for this tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: target/release/bundle/appimage/*.AppImage
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" target/release/bundle/appimage/*.AppImage --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --repo "$GITHUB_REPOSITORY"

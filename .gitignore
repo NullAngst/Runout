@@ -1,0 +1,8 @@
+# build output and installed packages; nothing here belongs in the repo
+/target/
+/node_modules/
+/dist/
+/app/gen/
+# no lockfiles: see "Making a release" in README.md
+Cargo.lock
+package-lock.json

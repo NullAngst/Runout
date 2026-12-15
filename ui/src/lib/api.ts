@@ -86,10 +86,12 @@ export interface MediumPreset {
 export interface MediumRef { id: string; preset: MediumPreset; condition: string | null }
 export interface DeckProfile { id: string; name: string; family: Family; speed_pct: number; azimuth_us: number; balance_db: number; eq_low_db: number; eq_high_db: number }
 export interface MediaInfo { media: MediumPreset[]; families: [Family, string][]; decks: DeckProfile[]; curves: NamedCurve[]; stages: string[] }
+export interface TrackFades { enabled: boolean; in_ms: number; out_ms: number }
 export interface Project {
   version: number; name: string; chain: Chain; sources: Source[]; tracks: Track[];
-  album: { artist: string; album: string; album_artist: string; year: string; genre: string; cover_path: string | null };
+  album: { artist: string; album: string; album_artist: string; year: string; genre: string; cover_path: string | null; format: string; lineage: string };
   split: SplitSettings;
+  fades: TrackFades;
   export: { bit_depth: number; root: string; kind: ExportKind; rate: number; channels: number; dither: boolean };
   medium: MediumRef;
   deck: string | null;
@@ -116,13 +118,16 @@ export interface AppInfo {
 export interface ReleaseHit { id: string; title: string; artist: string; date: string; country: string; format: string; tracks: number }
 export interface LookupTrack { number: string; title: string; length_s: number | null; side: string | null }
 export interface Release { id: string; title: string; artist: string; date: string; genre: string; tracks: LookupTrack[] }
-export interface ExportResult { album_dir: string; files: string[]; report: string; warnings: string[] }
+export interface ExportResult { album_dir: string; files: string[]; report: string; warnings: string[]; verified: string[]; checksums: string }
+export interface FileVerdict { path: string; ok: boolean; note: string }
+export interface CheckResult { path: string; files: FileVerdict[] }
+export interface Upgrade { from: number; to: number; notes: string[]; backup: string | null }
 export interface InputDevice { id: string; name: string; default: boolean; digital: boolean }
 export interface CaptureResult {
   level_check: boolean; peak_db: number; seconds: number; clipped: boolean; auto_stopped: boolean; view: ProjectView | null;
   bit_perfect: boolean | null; notes: string[]; rate: number; bits: number;
 }
-export interface BatchOptions { cleaned: boolean; export_root: string | null; bit_depth: number | null; target_lufs: number | null; ceiling_dbtp: number | null; album_mode: boolean; no_level: boolean }
+export interface BatchOptions { cleaned: boolean; export_root: string | null; bit_depth: number | null; target_lufs: number | null; ceiling_dbtp: number | null; album_mode: boolean; level: boolean; no_level: boolean; fades: boolean }
 
 export const api = {
   appInfo: () => invoke<AppInfo>('app_info'),
@@ -139,10 +144,10 @@ export const api = {
   folderPlan: (dir: string) => invoke<ImportItem[]>('folder_plan', { dir }),
   folderCommit: (items: ImportItem[]) => invoke<void>('folder_commit', { items }),
   removeSource: (sourceId: number) => invoke<ProjectView>('remove_source', { sourceId }),
-  splitAuto: (sourceId: number | null) => invoke<ProjectView>('split_auto', { sourceId }),
-  splitAutoThreshold: () => invoke<ProjectView>('split_auto_threshold'),
   markBoundary: (at: number) => invoke<ProjectView>('mark_boundary', { at }),
   addTrack: (from: number, to: number) => invoke<ProjectView>('add_track', { from, to }),
+  addCut: (from: number, to: number) => invoke<ProjectView>('add_cut', { from, to }),
+  removeCut: (trackId: number, index: number) => invoke<ProjectView>('remove_cut', { trackId, index }),
   mergeNext: (trackId: number) => invoke<ProjectView>('merge_next', { trackId }),
   deleteTrack: (trackId: number) => invoke<ProjectView>('delete_track', { trackId }),
   setCleaned: (trackId: number, cleaned: boolean) => invoke<ProjectView>('set_cleaned', { trackId, cleaned }),
@@ -159,6 +164,7 @@ export const api = {
   presetSave: (name: string, trackId: number | null) => invoke<Preset[]>('preset_save', { name, trackId }),
   presetDelete: (id: string) => invoke<Preset[]>('preset_delete', { id }),
   exportRun: () => invoke<void>('export_run'),
+  checkFolder: (path: string) => invoke<void>('check_folder', { path }),
   openFolder: (path: string) => invoke<void>('open_folder', { path }),
   readReport: (path: string) => invoke<string>('read_report', { path }),
   lookupSearch: (artist: string, album: string) => invoke<ReleaseHit[]>('lookup_search', { artist, album }),
@@ -191,9 +197,8 @@ export const api = {
   deckMeasure: () => invoke<DeckProfile>('deck_measure'),
   settingsGet: () => invoke<Settings>('settings_get'),
   settingsSet: (settings: Settings) => invoke<Settings>('settings_set', { settings }),
-  setTheme: (theme: string) => invoke<Settings>('set_theme', { theme }),
+  setTheme: (theme: string, effective: string | null) => invoke<Settings>('set_theme', { theme, effective }),
   findProgramChanges: (sourceId: number | null) => invoke<ProjectView>('find_program_changes', { sourceId }),
-  splitProgramChanges: () => invoke<ProjectView>('split_program_changes'),
   joinProgramChange: (sourceId: number, startS: number, endS: number, xfadeMs: number | null) =>
     invoke<ProjectView>('join_program_change', { sourceId, startS, endS, xfadeMs }),
   speedFromLength: (sourceId: number, trackId: number | null, wantS: number) => invoke<ProjectView>('speed_from_length', { sourceId, trackId, wantS }),

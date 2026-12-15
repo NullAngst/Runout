@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 pub const PROJECT_FILE: &str = "project.json";
 pub const AUTOSAVE_FILE: &str = "project.autosave.json";
 pub const TIMELINE_GAP_S: f64 = 2.0;
-pub const VERSION: u32 = 2;
+/// Version 3: tracks play as captured by default. No fades at track edges
+/// and no leveling unless they are switched on.
+pub const VERSION: u32 = 3;
 /// The export root before version 2. A project still holding it reads as
 /// DEFAULT_ROOT; a root anyone typed stays as it is.
 pub const OLD_DEFAULT_ROOT: &str = "~/Music/Runout/Artists";
@@ -153,6 +155,33 @@ pub struct AlbumInfo {
     pub year: String,
     pub genre: String,
     pub cover_path: Option<String>,
+    /// What it was released as, for the info file: "6LP", "4LP 180G Black
+    /// Vinyl", a Discogs link. Free text.
+    pub format: String,
+    /// How it got here, for the info file: "Technics SL-1200 -> AT-OC9 ->
+    /// RME ADI-2 -> Runout". Free text.
+    pub lineage: String,
+}
+
+/// Fades at track edges, for the whole project.
+///
+/// Off by default: tracks butt up against each other exactly as captured, so
+/// a live recording plays through a track change without the crowd dipping
+/// to silence. On, each track fades in and out by its own fade times, and a
+/// new track starts with the times here.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TrackFades {
+    pub enabled: bool,
+    /// Fade-in a new track starts with, ms.
+    pub in_ms: f32,
+    /// Fade-out a new track starts with, ms.
+    pub out_ms: f32,
+}
+impl Default for TrackFades {
+    fn default() -> Self {
+        TrackFades { enabled: false, in_ms: fade_in_default(), out_ms: fade_out_default() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -235,6 +264,8 @@ pub struct Project {
     pub album: AlbumInfo,
     pub split: SplitSettings,
     pub export: ExportSettings,
+    /// Fades at track edges (off: as captured).
+    pub fades: TrackFades,
     pub next_id: u64,
 }
 
@@ -251,6 +282,7 @@ impl Default for Project {
             album: AlbumInfo::default(),
             split: SplitSettings::default(),
             export: ExportSettings::default(),
+            fades: TrackFades::default(),
             next_id: 1,
         }
     }
@@ -287,6 +319,29 @@ impl Project {
 
     pub fn effective_chain<'a>(&'a self, t: &'a Track) -> &'a Chain {
         t.chain.as_ref().unwrap_or(&self.chain)
+    }
+
+    /// The fades a track really gets, (in, out) ms: its own times when track
+    /// fades are on for the project, none when they are off.
+    pub fn fades_of(&self, t: &Track) -> (f32, f32) {
+        if self.fades.enabled {
+            (t.fade_in_ms, t.fade_out_ms)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    /// Switch the project to playing as captured: no fades at track edges,
+    /// no leveling anywhere. Per-track fade times and the leveling target
+    /// are kept, so switching either back on picks up where it was.
+    pub fn as_captured(&mut self) {
+        self.fades.enabled = false;
+        self.chain.level.enabled = false;
+        for t in self.tracks.iter_mut() {
+            if let Some(c) = t.chain.as_mut() {
+                c.level.enabled = false;
+            }
+        }
     }
 
     /// A track passes through untouched: a cleaned import, or a digital source,
@@ -349,10 +404,13 @@ impl Project {
         chain.level = Default::default();
         let src = self.source(t.source_id);
         let v1 = chain.new_stages_default() && src.map(|s| s.fx.new_fields_default()).unwrap_or(true) && t.joins.is_empty() && self.export.rate == 0 && self.export.channels == 0;
+        // the fades really applied: with track fades on this is exactly what
+        // earlier versions hashed, so their stored analysis stays fresh
+        let (fi, fo) = self.fades_of(t);
         let s = if v1 {
-            serde_json::to_string(&(v1_view::Chain::of(&chain), src.map(|s| v1_view::Fx::of(&s.fx)), t.start_s, t.end_s, t.fade_in_ms, t.fade_out_ms, t.cleaned)).unwrap_or_default()
+            serde_json::to_string(&(v1_view::Chain::of(&chain), src.map(|s| v1_view::Fx::of(&s.fx)), t.start_s, t.end_s, fi, fo, t.cleaned)).unwrap_or_default()
         } else {
-            serde_json::to_string(&(&chain, src.map(|s| &s.fx), t.start_s, t.end_s, t.fade_in_ms, t.fade_out_ms, t.cleaned, &t.joins, self.export.rate, self.export.channels)).unwrap_or_default()
+            serde_json::to_string(&(&chain, src.map(|s| &s.fx), t.start_s, t.end_s, fi, fo, t.cleaned, &t.joins, self.export.rate, self.export.channels)).unwrap_or_default()
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         s.hash(&mut h);
@@ -391,22 +449,67 @@ impl Project {
 
     /// Read a project.json (or its autosave). Version 1 files load as Vinyl LP
     /// with every setting as it was; the analysis curves next to it load too.
+    /// Projects from before version 3 switch to playing as captured (see
+    /// `migrate`).
     pub fn load_file(path: &Path) -> Result<Project> {
+        Self::load_file_with_notes(path).map(|(p, _)| p)
+    }
+
+    /// `load_file`, plus a line for every setting the upgrade changed, so the
+    /// app can say what it did.
+    pub fn load_file_with_notes(path: &Path) -> Result<(Project, Vec<String>)> {
+        let mut p = Self::load_file_as_saved(path)?;
+        let notes = p.migrate();
+        Ok((p, notes))
+    }
+
+    /// Read a project exactly as it was saved: field renames and the old
+    /// export root are taken care of, but settings are not changed to the
+    /// current defaults. The vinyl goldens use this to prove old projects
+    /// still render bit for bit.
+    pub fn load_file_as_saved(path: &Path) -> Result<Project> {
         let txt = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-        let mut p: Project = serde_json::from_str(&txt).map_err(|e| Error::Project(e.to_string()))?;
-        p.migrate();
+        let raw: serde_json::Value = serde_json::from_str(&txt).map_err(|e| Error::Project(e.to_string()))?;
+        let mut p: Project = serde_json::from_value(raw.clone()).map_err(|e| Error::Project(e.to_string()))?;
+        if raw.get("fades").is_none() {
+            // Before version 3 every track had its fades applied.
+            p.fades.enabled = true;
+        }
+        if p.export.root == OLD_DEFAULT_ROOT {
+            p.export.root = DEFAULT_ROOT.into();
+        }
         if let Some(dir) = path.parent() {
             p.load_analysis(dir);
         }
         Ok(p)
     }
 
-    /// Bring a just-read project up to the current version.
-    pub fn migrate(&mut self) {
+    /// Bring a just-read project up to the current version. Projects saved
+    /// before version 3 had fades at every track edge and leveling on by
+    /// default; they now play as captured. Everything else (cleaning
+    /// settings, tracks, titles, cuts, repairs, export settings) stays.
+    /// Returns what changed.
+    pub fn migrate(&mut self) -> Vec<String> {
+        let mut notes = Vec::new();
         if self.export.root == OLD_DEFAULT_ROOT {
             self.export.root = DEFAULT_ROOT.into();
         }
+        if self.version < 3 {
+            if self.fades.enabled && self.tracks.iter().any(|t| t.fade_in_ms > 0.0 || t.fade_out_ms > 0.0) {
+                notes.push("Fades at track edges are off: tracks now run straight into each other as captured. Each track keeps its fade times if you switch them back on in the Split step.".into());
+            }
+            let leveled = self.chain.level.enabled || self.tracks.iter().any(|t| !t.cleaned && t.chain.as_ref().map(|c| c.level.enabled).unwrap_or(false));
+            if leveled {
+                notes.push(format!(
+                    "Leveling is off: tracks play at their captured level. It was {} mode at {:.1} LUFS; switch it back on in the Level step to use it again.",
+                    if self.chain.level.mode == crate::chain::LevelMode::Album { "album" } else { "track" },
+                    self.chain.level.target_lufs
+                ));
+            }
+            self.as_captured();
+        }
         self.version = VERSION;
+        notes
     }
 
     /// Load every source's analysis curves from `dir/analysis/`.

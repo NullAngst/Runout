@@ -29,6 +29,7 @@ pub struct Palette {
 }
 
 pub const RAMP_STOPS: [f32; 5] = [0.0, 0.35, 0.65, 0.85, 1.0];
+/// "system" is not here: the window resolves it to light or dark.
 pub const THEMES: [&str; 5] = ["verdigris", "light", "dark", "kawaii-light", "kawaii-dark"];
 
 fn rgb(h: u32) -> [u8; 3] {
@@ -66,8 +67,9 @@ impl Palette {
             attention: rgb(att),
         };
         match theme {
-            "light" => p(0xa9b1bb, 0x2563d0, 0xd4d8dd, [0xf6f7f8, 0xc9d8f2, 0x2f6fdb, 0xc2541a, 0x4a1a05], 0xf6f7f8, 0xb2410f),
-            "dark" => p(0x4b535e, 0x5b9cff, 0x333a43, [0x15181c, 0x1f3a63, 0x5b9cff, 0xff9a52, 0xffe1c4], 0x15181c, 0xff9a52),
+            // AUD_2_SBD's timeline colors: blue waveform over grey, amber on top
+            "light" => p(0x9aa0a8, 0x2a62c9, 0xe2e5ea, [0xffffff, 0x9cbcf5, 0x2a62c9, 0xc98a00, 0x4a2a00], 0xffffff, 0xb3261e),
+            "dark" => p(0x8a8f98, 0x6fa8ff, 0x2c3036, [0x16181b, 0x3a5a8f, 0x6fa8ff, 0xf2c14e, 0xfff3d0], 0x16181b, 0xff6b5b),
             "kawaii-light" => p(0xd9b8cb, 0xb8367a, 0xf5c6dc, [0xfff5fa, 0xf8c9df, 0xe0569b, 0x8b7ae6, 0x3b2a6e], 0xfff5fa, 0xb03e22),
             "kawaii-dark" => p(0x5d5078, 0xff8cc6, 0x463b63, [0x1f1a2e, 0x3d2f63, 0x9f86e0, 0xff8cc6, 0xffe3f1], 0x1f1a2e, 0xffd27a),
             _ => Palette::verdigris(),

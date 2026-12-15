@@ -21,7 +21,12 @@ pub struct BatchOptions {
     pub target_lufs: Option<f32>,
     pub ceiling_dbtp: Option<f32>,
     pub album_mode: bool,
+    /// Level to the target. Off by default: files keep their captured level.
+    pub level: bool,
+    /// Older name for leveling off; still wins when set.
     pub no_level: bool,
+    /// Fade every track in and out at its edges. Off by default.
+    pub fades: bool,
 }
 
 /// Build a project from a folder the way the app's folder import does.
@@ -68,9 +73,10 @@ pub fn apply_options(p: &mut Project, opts: &BatchOptions) {
     if opts.album_mode {
         p.chain.level.mode = LevelMode::Album;
     }
-    if opts.no_level {
+    if opts.no_level || !opts.level {
         p.chain.level.enabled = false;
     }
+    p.fades.enabled = opts.fades;
     if let Some(b) = opts.bit_depth {
         p.export.bit_depth = if b >= 24 { 24 } else { 16 };
     }
@@ -112,19 +118,24 @@ pub struct JobOptions {
     /// Medium preset id; None keeps Vinyl LP.
     pub medium: Option<String>,
     pub deck: Option<String>,
-    /// Files stay one track per side instead of splitting on silence.
-    pub no_split: bool,
+    /// Split each file on the medium's strategy. Off by default: every file
+    /// stays one track.
+    pub split: bool,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub album_artist: Option<String>,
     pub year: Option<String>,
     pub genre: Option<String>,
     pub cover: Option<String>,
+    /// For the info file: "6LP", a Discogs link.
+    pub format: Option<String>,
+    /// For the info file: deck -> cart -> interface -> Runout.
+    pub lineage: Option<String>,
 }
 
 /// Build the project for one headless job: a folder (one album) or a run of
-/// files (one side each). Splitting happens here, on the medium's strategy,
-/// since nobody is there to press the button.
+/// files (one side each). Files stay one track each unless `split` asks for
+/// the medium's split strategy.
 pub fn job_project(job: &[PathBuf], o: &JobOptions, preset: Option<&Preset>, log: &(dyn Fn(String) + Sync)) -> Result<(Project, Sources)> {
     let mut p = Project::default();
     let mut sources: Sources = Default::default();
@@ -154,7 +165,7 @@ pub fn job_project(job: &[PathBuf], o: &JobOptions, preset: Option<&Preset>, log
             let name = p.medium.preset.side_naming.name(n);
             let sid = ops::add_source(&mut p, &f.to_string_lossy(), SourceKind::File, true, &name, &a);
             ops::auto_new_source(&mut p, sid, &a);
-            if o.no_split {
+            if !o.split {
                 ops::new_track(&mut p, sid, 0.0, a.duration());
                 ops::renumber(&mut p);
             } else {
@@ -198,6 +209,8 @@ pub fn job_project(job: &[PathBuf], o: &JobOptions, preset: Option<&Preset>, log
     set(&mut p.album.album_artist, &o.album_artist);
     set(&mut p.album.year, &o.year);
     set(&mut p.album.genre, &o.genre);
+    set(&mut p.album.format, &o.format);
+    set(&mut p.album.lineage, &o.lineage);
     if let Some(c) = &o.cover {
         let cp = project::expand_home(c);
         p.album.cover_path = Some(std::fs::canonicalize(&cp).unwrap_or(cp).to_string_lossy().to_string());

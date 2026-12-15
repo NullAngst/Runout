@@ -8,6 +8,8 @@
   import Timeline from './components/Timeline.svelte';
   import TrackList from './components/TrackList.svelte';
   import BottomBar from './components/BottomBar.svelte';
+  import StepBar from './components/StepBar.svelte';
+  import StatusBar from './components/StatusBar.svelte';
   import Welcome from './components/Welcome.svelte';
   import CapturePanel from './panels/CapturePanel.svelte';
   import SplitPanel from './panels/SplitPanel.svelte';
@@ -23,7 +25,6 @@
   import SettingsDialog from './dialogs/SettingsDialog.svelte';
   import type { OverlayKind } from './lib/api';
 
-  const steps = ['Capture/Import', 'Split', 'Clean', 'Level', 'Export'];
   let timeline: Timeline | undefined = $state();
   const hasProject = $derived(!!ui.view?.dir);
   const fam = $derived(family());
@@ -56,7 +57,7 @@
         ui.tick.capture = t.capture;
         ui.tick.busy = t.busy;
       }),
-      listen<{ job: string; frac: number; msg: string }>('progress', (e) => (ui.job = e.payload)),
+      listen<{ job: string; frac: number; msg: string }>('progress', (e) => { ui.job = e.payload; ui.status = e.payload.msg; }),
       listen<{ job: string; ok: boolean; data: any; error?: string }>('job', (e) => {
         act.onJob(e.payload.job, e.payload.ok, e.payload.data, e.payload.error);
         const rc = (window as any).__runoutRecover;
@@ -120,6 +121,7 @@
           ui.dialog = 'lookup'; return handled();
         case 'm': ui.dialog = 'medium'; return handled();
         case 'i': e.shiftKey ? act.importFolder() : act.importFiles(); return handled();
+        case 'x': act.cutSelection(); return handled();
         case 'r': ui.step = 0; ui.captureCmd = 'record'; return handled();
         case 'enter': act.analyze(true); return handled();
         case '=': case '+': timeline?.zoom(0.5); return handled();
@@ -144,11 +146,13 @@
         toast(ui.loop ? (ui.selection ? 'Looping the selection.' : 'Loop on: select a region to loop.') : 'Loop off.');
         return handled();
       case 'x': case 'X': act.repairSelection(); return handled();
+      case 'k': case 'K': act.cutSelection(); return handled();
       case 't': case 'T': act.addTrackFromSelection(); return handled();
       case 'j': case 'J': { const t = selectedTrack(); if (t) run(() => api.mergeNext(t.id)); return handled(); }
       case 'c': case 'C': ui.step = 0; ui.captureCmd = 'check'; return handled();
       case 'w': case 'W': ui.mode = ui.mode === 'both' ? 'wave' : ui.mode === 'wave' ? 'spec' : 'both'; return handled();
-      case 'Delete': case 'Backspace': act.deleteSelectedTrack(); return handled();
+      // with a stretch selected, Delete cuts it out; otherwise it deletes the track
+      case 'Delete': case 'Backspace': if (ui.selection && !ui.selection.band) act.cutSelection(); else act.deleteSelectedTrack(); return handled();
       case 'ArrowLeft': act.seekTo(ui.tick.pos - (e.shiftKey ? 1 : 5)); return handled();
       case 'ArrowRight': act.seekTo(ui.tick.pos + (e.shiftKey ? 1 : 5)); return handled();
       case 'ArrowUp': act.jumpTrack(-1); return handled();
@@ -170,27 +174,27 @@
   <Welcome />
 {:else}
   <div class="shell">
-    <nav class="steps">
-      {#each steps as s, i}
-        <button class="step" class:active={ui.step === i} onclick={() => (ui.step = i)} title="{s} ({i + 1})">{s}</button>
-      {/each}
+    <header class="top row">
+      <span class="app">Runout</span>
+      <span class="proj muted" title={ui.view?.dir ?? ''}>{ui.view?.project.name}{ui.view?.dirty ? ' (unsaved)' : ''}</span>
       <span class="grow"></span>
-      <div class="row tools">
-        <button class="medium" onclick={() => (ui.dialog = 'medium')} title="The medium this project is: sets the stages, capture, splitting and export (Ctrl+M)">{ui.view?.project.medium.preset.name ?? 'Medium'}</button>
-        <button class="ghost" disabled={!ui.view?.can_undo} onclick={act.undo} title="Undo (Ctrl+Z)">Undo</button>
-        <button class="ghost" disabled={!ui.view?.can_redo} onclick={act.redo} title="Redo (Ctrl+Shift+Z)">Redo</button>
-        <button class="ghost" onclick={act.save} title="Save the project (Ctrl+S). It also autosaves every 30 seconds.">{ui.view?.dirty ? 'Save *' : 'Saved'}</button>
-        <button class="ghost" onclick={() => (ui.dialog = 'help')} title="Keyboard shortcuts (?)">Keys</button>
-        <button class="ghost" onclick={() => (ui.dialog = 'settings')} title="Theme, deck profiles and library folder (Ctrl+,)">Settings</button>
-        <button class="ghost" onclick={act.newProject} title="Close this project and start or open another (Ctrl+N)">Projects</button>
-      </div>
-    </nav>
+      <button class="medium" onclick={() => (ui.dialog = 'medium')} title="The medium this project is: sets the stages, capture and export (Ctrl+M)">{ui.view?.project.medium.preset.name ?? 'Medium'}</button>
+      <button disabled={!ui.view?.can_undo} onclick={act.undo} title="Undo (Ctrl+Z)">Undo</button>
+      <button disabled={!ui.view?.can_redo} onclick={act.redo} title="Redo (Ctrl+Shift+Z)">Redo</button>
+      <button onclick={act.save} title="Save the project (Ctrl+S). It also autosaves every 30 seconds.">{ui.view?.dirty ? 'Save' : 'Saved'}</button>
+      <button onclick={act.newProject} title="Close this project and start another (Ctrl+N)">New project</button>
+      <button onclick={act.openProject} title="Open a project, from this version or an older one (Ctrl+O)">Open project</button>
+      <button onclick={() => (ui.dialog = 'help')} title="Keyboard shortcuts (?)">Keys</button>
+      <button onclick={() => (ui.dialog = 'settings')} title="Theme, deck profiles and library folder (Ctrl+,)">Settings</button>
+    </header>
+
+    <div class="stepwrap"><StepBar /></div>
 
     <div class="main">
       <aside class="panel left"><TrackList /></aside>
       <section class="panel center">
         <div class="tlhead row">
-          <h3 class="grow">{ui.view?.project.name}</h3>
+          <h3 class="grow">Timeline</h3>
           <div class="row seg">
             <button class:on={ui.mode === 'wave'} onclick={() => (ui.mode = 'wave')} title="Waveform only (W cycles)">Waveform</button>
             <button class:on={ui.mode === 'spec'} onclick={() => (ui.mode = 'spec')} title="Spectrogram only: clicks show as vertical lines, hum as a flat horizontal one">Spectrogram</button>
@@ -204,10 +208,10 @@
             </div>
           {/if}
           <div class="row seg">
-            <button class="ghost" onclick={() => timeline?.zoom(2)} title="Zoom out (-)">-</button>
-            <button class="ghost" onclick={() => timeline?.zoom(0.5)} title="Zoom in (+)">+</button>
-            <button class="ghost" onclick={fit} title="Fit everything (0)">Fit</button>
-            <button class="ghost" onclick={() => (ui.vzoom = ui.vzoom >= 16 ? 1 : ui.vzoom * 2)} title="Vertical zoom for quiet records">x{ui.vzoom}</button>
+            <button onclick={() => timeline?.zoom(2)} title="Zoom out (-)">-</button>
+            <button onclick={() => timeline?.zoom(0.5)} title="Zoom in (+)">+</button>
+            <button onclick={fit} title="Fit everything (0)">Fit</button>
+            <button onclick={() => (ui.vzoom = ui.vzoom >= 16 ? 1 : ui.vzoom * 2)} title="Vertical zoom for quiet recordings">x{ui.vzoom}</button>
           </div>
         </div>
         <div class="tlbody"><Timeline bind:this={timeline} /></div>
@@ -222,13 +226,7 @@
     </div>
 
     <BottomBar onPlay={act.togglePlay} />
-  </div>
-{/if}
-
-{#if ui.job && ui.tick.busy}
-  <div class="job panel">
-    <div class="row"><span class="grow small">{ui.job.msg}</span><button class="ghost small" onclick={() => api.cancelJob()}>Cancel</button></div>
-    <div class="bar"><div class="fill" style="width:{Math.round(ui.job.frac * 100)}%"></div></div>
+    <StatusBar />
   </div>
 {/if}
 
@@ -246,20 +244,18 @@
 
 <style>
   .shell { height: 100%; display: flex; flex-direction: column; }
-  .steps { display: flex; gap: 6px; padding: 8px 8px 0; align-items: center; }
-  .step { flex: 0 1 170px; padding: 7px 10px; font-weight: 500; background: var(--surface); }
-  .step.active { border-color: var(--accent); color: var(--accent); background: var(--accent-wash); }
-  .medium { font-size: 12px; border-color: var(--accent-dim); color: var(--accent); }
-  .tools button { font-size: 12px; }
-  .main { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px 1fr 340px; gap: 8px; padding: 8px; }
+  .top { padding: 8px 12px 6px; gap: 6px; }
+  .top button { min-height: 32px; }
+  .app { font-size: 17px; font-weight: 700; font-family: var(--heading); }
+  .proj { margin-left: 6px; max-width: 380px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .medium { border-color: var(--accent-dim); color: var(--accent); }
+  .stepwrap { padding: 0 8px; }
+  .main { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px 1fr 350px; gap: 8px; padding: 8px; }
   .left { min-height: 0; overflow: hidden; }
   .center { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
   .right { min-height: 0; padding: 12px; overflow-x: hidden; }
   .tlhead { padding: 6px 8px; gap: 10px; border-bottom: 1px solid var(--border); }
   .seg { gap: 2px; }
-  .seg button { padding: 3px 8px; font-size: 12px; }
-  .tlbody { flex: 1; min-height: 0; }
-  .job { position: fixed; top: 56px; left: 50%; transform: translateX(-50%); width: 420px; padding: 10px 12px; z-index: 40; box-shadow: 0 10px 30px var(--drop); }
-  .bar { height: 5px; background: var(--bg); border-radius: 3px; margin-top: 6px; overflow: hidden; }
-  .fill { height: 100%; background: var(--accent); transition: width .2s; }
+  .seg button { padding: 3px 9px; font-size: 12px; min-height: 26px; }
+  .tlbody { flex: 1; min-height: 0; background: var(--bg); }
 </style>

@@ -143,6 +143,8 @@ pub fn project_new(st: State<'_, App>, name: String, parent: Option<String>, med
     if m.id != "vinyl-lp" || cond.is_some() || dk.is_some() {
         media::apply_to_project(&mut p, &m, cond.as_ref(), dk.as_ref());
     }
+    // Tracks play as captured until fades or leveling are switched on.
+    p.as_captured();
     {
         let mut pr = st.prefs.lock().unwrap();
         if let Some(root) = pr.library_root.clone() {
@@ -201,16 +203,29 @@ pub fn project_open(app: AppHandle, st: State<'_, App>, dir: String, autosave: O
                 d.pop();
             }
             let file = if autosave.unwrap_or(false) && d.join(AUTOSAVE_FILE).exists() { d.join(AUTOSAVE_FILE) } else { d.join(PROJECT_FILE) };
-            let p = Project::load_file(&file).map_err(e)?;
+            let mut p = Project::load_file_as_saved(&file).map_err(e)?;
+            let saved_version = p.version;
+            // An older project gets a copy of its project.json kept beside it
+            // before anything is saved over it in the new format.
+            if saved_version < project::VERSION && d.join(PROJECT_FILE).exists() {
+                let backup = d.join(format!("project.v{saved_version}.json"));
+                if !backup.exists() {
+                    std::fs::copy(d.join(PROJECT_FILE), &backup).map_err(e)?;
+                }
+            }
+            let notes = p.migrate();
             let audio = load_sources(&app, "open", &p, &d)?;
             let mut inner = st.inner.lock().unwrap();
             reset(&mut inner, p, Some(d.clone()));
             inner.audio = audio;
-            inner.dirty = autosave.unwrap_or(false);
+            // an upgraded project has unsaved changes: the new settings
+            inner.dirty = autosave.unwrap_or(false) || saved_version < project::VERSION;
             st.player.send(Cmd::Pause);
             st.push_ctx(&inner);
             mark_open(&st, &d);
-            Ok(serde_json::to_value(st.view(&inner)).map_err(e)?)
+            let mut v = serde_json::to_value(st.view(&inner)).map_err(e)?;
+            v["upgrade"] = serde_json::json!({ "from": saved_version, "to": project::VERSION, "notes": notes, "backup": if saved_version < project::VERSION { Some(format!("project.v{saved_version}.json")) } else { None } });
+            Ok(v)
         })();
         st.end_job(&app, "open", r);
     });
@@ -302,10 +317,7 @@ pub fn import_files(app: AppHandle, st: State<'_, App>, paths: Vec<String>) -> R
                 let name = p.medium.preset.side_naming.name(n_sides);
                 let sid = ops::add_source(&mut p, &path, SourceKind::File, true, &name, &a);
                 ops::auto_new_source(&mut p, sid, &a);
-                if p.sources.len() == 1 && p.split.mode == project::SplitMode::Absolute {
-                    p.split.threshold_db = auto::auto_split_threshold(&a);
-                }
-                // one track per side: nothing splits until a split button is pressed
+                // one track per side: boundaries go in by hand
                 ops::whole_source_track(&mut p, sid, &a);
                 tone_on_arrival(&mut p, sid, &a);
                 inner.audio.insert(sid, a);
@@ -366,28 +378,8 @@ pub fn remove_source(st: State<'_, App>, source_id: u64) -> R<ProjectView> {
 
 // ---------------------------------------------------------------- split
 
-#[tauri::command]
-pub fn split_auto(st: State<'_, App>, source_id: Option<u64>) -> R<ProjectView> {
-    edit(&st, "Auto-split", |p, inner| {
-        let ids: Vec<u64> = p.sources.iter().filter(|s| s.kind != SourceKind::Folder).map(|s| s.id).filter(|id| source_id.map(|x| x == *id).unwrap_or(true)).collect();
-        for id in ids {
-            if let Some(a) = inner.audio.get(&id) {
-                ops::split_source(p, id, a);
-            }
-        }
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub fn split_auto_threshold(st: State<'_, App>) -> R<ProjectView> {
-    edit(&st, "Split threshold", |p, inner| {
-        let first = p.sources.iter().find(|s| s.kind != SourceKind::Folder).map(|s| s.id).ok_or("no captured or imported side")?;
-        let a = inner.audio.get(&first).ok_or("audio not loaded")?;
-        p.split.threshold_db = auto::auto_split_threshold(a);
-        Ok(())
-    })
-}
+// Nothing splits by itself: boundaries go in by hand (M at the playhead,
+// T for a selection, dragging an edge). There is no automatic split.
 
 #[tauri::command]
 pub fn mark_boundary(st: State<'_, App>, at: f64) -> R<ProjectView> {
@@ -417,6 +409,26 @@ pub fn add_track(st: State<'_, App>, from: f64, to: f64) -> R<ProjectView> {
         ops::renumber(p);
         Ok(())
     })
+}
+
+/// Cut the selection out of whatever tracks it covers. Export takes it out
+/// with a short crossfade; playback skips it.
+#[tauri::command]
+pub fn add_cut(st: State<'_, App>, from: f64, to: f64) -> R<ProjectView> {
+    edit(&st, "Cut", |p, inner| {
+        let (sid, a) = App::to_source(inner, from.min(to)).ok_or("select a stretch on a side")?;
+        let (sid2, b) = App::to_source(inner, from.max(to)).ok_or("select a stretch on a side")?;
+        if sid != sid2 {
+            return Err("a cut cannot span two sides".into());
+        }
+        runout_engine::cuts::add(p, sid, a, b, runout_engine::cuts::DEFAULT_XFADE_MS).map(|_| ()).map_err(e)
+    })
+}
+
+/// Put a cut back.
+#[tauri::command]
+pub fn remove_cut(st: State<'_, App>, track_id: u64, index: usize) -> R<ProjectView> {
+    edit(&st, "Remove cut", |p, _| runout_engine::cuts::remove(p, track_id, index).map_err(e))
 }
 
 #[tauri::command]
@@ -860,6 +872,21 @@ pub fn export_run(app: AppHandle, st: State<'_, App>) -> R<()> {
     Ok(())
 }
 
+/// Read back every FLAC under a folder (or one file) in full, and every
+/// checksum file found on the way. For exports made before verification,
+/// or to check a folder again later.
+#[tauri::command]
+pub fn check_folder(app: AppHandle, st: State<'_, App>, path: String) -> R<()> {
+    st.begin_job("check")?;
+    std::thread::spawn(move || {
+        let st = app_state(&app);
+        progress(&app, "check", 0.0, "Reading the files back");
+        let r = runout_engine::verify::check_folder(Path::new(&path)).map_err(e).and_then(|v| serde_json::to_value(serde_json::json!({"path": path, "files": v})).map_err(e));
+        st.end_job(&app, "check", r);
+    });
+    Ok(())
+}
+
 #[tauri::command]
 pub fn open_folder(path: String) -> R<()> {
     std::process::Command::new("xdg-open").arg(&path).spawn().map_err(e)?;
@@ -1110,10 +1137,7 @@ fn add_capture(st: &App, path: &Path, name: &str, emphasis: bool) -> R<ProjectVi
     let mut p = inner.project.clone();
     let sid = ops::add_source(&mut p, &rel, SourceKind::Capture, true, name, &a);
     ops::auto_new_source(&mut p, sid, &a);
-    if p.sources.len() == 1 && p.split.mode == project::SplitMode::Absolute {
-        p.split.threshold_db = auto::auto_split_threshold(&a);
-    }
-    // one track per side: nothing splits until a split button is pressed
+    // one track per side: boundaries go in by hand
     ops::whole_source_track(&mut p, sid, &a);
     tone_on_arrival(&mut p, sid, &a);
     if emphasis {
@@ -1452,27 +1476,30 @@ pub fn settings_set(st: State<'_, App>, settings: Settings) -> Settings {
         p.library_root = if root.is_empty() || root == project::DEFAULT_ROOT { None } else { Some(root.to_string()) };
         p.save();
     }
-    *st.palette.lock().unwrap() = tiles::Palette::named(&settings.theme);
+    if settings.theme != "system" {
+        *st.palette.lock().unwrap() = tiles::Palette::named(&settings.theme);
+    }
     settings_of(&st)
 }
 
 /// Switch the theme: the window restyles from CSS, the pictures drawn in
 /// Rust take the new palette from here.
 #[tauri::command]
-pub fn set_theme(st: State<'_, App>, theme: String) -> Settings {
+pub fn set_theme(st: State<'_, App>, theme: String, effective: Option<String>) -> Settings {
     {
         let mut p = st.prefs.lock().unwrap();
         p.theme = theme.clone();
         p.save();
     }
-    *st.palette.lock().unwrap() = tiles::Palette::named(&theme);
+    // System follows the desktop: the window says which one that is now
+    *st.palette.lock().unwrap() = tiles::Palette::named(effective.as_deref().unwrap_or(&theme));
     settings_of(&st)
 }
 
 // ---------------------------------------------------------------- tape tools
 
-/// Find 8-track program changes on every side (or one). The UI shows the
-/// ones that cut a song and asks before joining.
+/// Find 8-track program changes on every side (or one). They are shown as
+/// markers; a boundary goes at one only when it is asked for.
 #[tauri::command]
 pub fn find_program_changes(st: State<'_, App>, source_id: Option<u64>) -> R<ProjectView> {
     let mut inner = st.inner.lock().unwrap();
@@ -1486,44 +1513,13 @@ pub fn find_program_changes(st: State<'_, App>, source_id: Option<u64>) -> R<Pro
     Ok(st.view(&inner))
 }
 
-/// Split every side at its program changes.
-#[tauri::command]
-pub fn split_program_changes(st: State<'_, App>) -> R<ProjectView> {
-    edit(&st, "Split at program changes", |p, inner| {
-        let ids: Vec<u64> = p.sources.iter().filter(|s| s.kind != SourceKind::Folder).map(|s| s.id).collect();
-        for id in ids {
-            let Some(a) = inner.audio.get(&id) else { continue };
-            let cuts: Vec<(f64, f64)> = match inner.program_changes.get(&id) {
-                Some(v) if !v.is_empty() => {
-                    let mut out = Vec::new();
-                    let mut t = 0.0;
-                    for c in v {
-                        let m = (c.start_s + c.end_s) / 2.0;
-                        out.push((t, m));
-                        t = m;
-                    }
-                    out.push((t, a.duration()));
-                    out
-                }
-                _ => auto::split_program_changes(a),
-            };
-            p.tracks.retain(|t| t.source_id != id);
-            for (s, e) in cuts {
-                ops::new_track(p, id, s, e);
-            }
-        }
-        ops::renumber(p);
-        Ok(())
-    })
-}
-
 /// Join the two tracks either side of a program change: the song plays
 /// through and the mute is cut out with a crossfade.
 #[tauri::command]
 pub fn join_program_change(st: State<'_, App>, source_id: u64, start_s: f64, end_s: f64, xfade_ms: Option<f32>) -> R<ProjectView> {
     edit(&st, "Join across program change", |p, _| {
         let mid = (start_s + end_s) / 2.0;
-        let first = p.tracks.iter().filter(|t| t.source_id == source_id && t.end_s <= mid + 0.05 && t.end_s >= start_s - 0.5).map(|t| t.id).next().ok_or("no track ends at that program change: split at program changes first")?;
+        let first = p.tracks.iter().filter(|t| t.source_id == source_id && t.end_s <= mid + 0.05 && t.end_s >= start_s - 0.5).map(|t| t.id).next().ok_or("no track ends at that program change: put a boundary there first")?;
         let second = p.tracks.iter().filter(|t| t.source_id == source_id && t.start_s >= mid - 0.05 && t.start_s <= end_s + 0.5).map(|t| t.id).next().ok_or("no track starts after that program change")?;
         if ops::join_across(p, first, second, (start_s, end_s), xfade_ms.unwrap_or(20.0).clamp(1.0, 200.0)) {
             Ok(())

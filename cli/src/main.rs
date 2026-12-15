@@ -6,6 +6,7 @@
 //!   runout presets
 //!   runout media
 //!   runout verify FILE...
+//!   runout check PATH...
 //!   runout gen-test-clips DIR
 
 use runout_engine::audio;
@@ -28,23 +29,30 @@ USAGE
   runout process [OPTIONS] PATH...
       Restore and export. A PATH that is a folder is imported as one album
       (files in tag/track order, subfolders as discs). A PATH that is a file is
-      one side, split into tracks by the medium's split strategy (silence for
-      vinyl, the hiss floor for tape) unless --no-split.
+      one side and stays one track. Every file is played as captured: no
+      fades at track edges, no leveling, unless asked for. Every exported
+      file is read back in full and checked, and checksums.sha256 is written
+      next to them.
       --medium ID       medium preset (default vinyl-lp); see runout media
       --deck NAME       deck profile to apply
       --preset NAME     condition preset: clean-modern, light-wear, worn-70s,
                         cassette-clean, cassette-worn, ..., or a saved preset
-      --no-split        keep each file as one track
+      --split           split each file on the medium's split strategy
+                        (silence for vinyl, the hiss floor for tape)
       --batch           treat each subfolder of PATH as its own album
       --cleaned         folder files are already cleaned (no restoration, no leveling)
       --out DIR         export root (default ~/Music/Runout)
       --bits 16|24      FLAC bit depth (default: the medium's, 16 for vinyl)
-      --target LUFS     loudness target (default -14)
-      --ceiling DBTP    true-peak ceiling (default -1.0)
-      --album-mode      level the album as one, keeping the quiet songs quiet
-      --no-level        skip loudness leveling
+      --level           level each track to the target with a true-peak limiter
+      --target LUFS     loudness target for --level (default -14)
+      --ceiling DBTP    true-peak ceiling for --level (default -1.0)
+      --album-mode      with --level, level the album as one, keeping the quiet
+                        songs quiet
+      --fades           fade each track in (50 ms) and out (500 ms)
       --artist, --album, --album-artist, --year, --genre TEXT
       --cover FILE      cover image, embedded and saved as cover.jpg
+      --format TEXT     release format for the info file: 6LP, 2CD, a Discogs link
+      --lineage TEXT    lineage for the info file: deck -> cart -> interface -> Runout
 
   runout analyze FILE...
       Loudness, true peak, clicks per second, hum, noise floor, reference tone.
@@ -59,6 +67,12 @@ USAGE
       Bit-perfect check of a digital capture: whether the low bits of a
       24-bit capture of a 16-bit source are all zero, and any runs of zeros or
       held samples that mark a deck's uncorrectable errors.
+
+  runout check PATH...
+      Read back FLAC files, or every FLAC under a folder, in full: every frame
+      CRC, the length, the frame sizes, the MD5 in STREAMINFO. A folder with a
+      checksums.sha256 has every file in it checked against its sum too.
+      Exits non-zero if anything fails.
 
   runout gen-test-clips DIR
       Write the reference clips used by the tests, tape clip included.
@@ -87,6 +101,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         "verify" => verify(&args[1..]),
+        "check" => check(&args[1..]),
         "gen-test-clips" => gen_clips(args.get(1).map(String::as_str).unwrap_or("tests")),
         other => Err(format!("unknown command {other}; try runout --help")),
     };
@@ -118,7 +133,7 @@ struct Opts {
     preset: Option<String>,
     medium: Option<String>,
     deck: Option<String>,
-    no_split: bool,
+    split: bool,
     batch: bool,
     cleaned: bool,
     out: Option<String>,
@@ -126,13 +141,16 @@ struct Opts {
     target: Option<f32>,
     ceiling: Option<f32>,
     album_mode: bool,
-    no_level: bool,
+    level: bool,
+    fades: bool,
     artist: Option<String>,
     album: Option<String>,
     album_artist: Option<String>,
     year: Option<String>,
     genre: Option<String>,
     cover: Option<String>,
+    format: Option<String>,
+    lineage: Option<String>,
     paths: Vec<PathBuf>,
 }
 
@@ -141,7 +159,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         preset: None,
         medium: None,
         deck: None,
-        no_split: false,
+        split: false,
         batch: false,
         cleaned: false,
         out: None,
@@ -149,13 +167,16 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         target: None,
         ceiling: None,
         album_mode: false,
-        no_level: false,
+        level: false,
+        fades: false,
         artist: None,
         album: None,
         album_artist: None,
         year: None,
         genre: None,
         cover: None,
+        format: None,
+        lineage: None,
         paths: Vec::new(),
     };
     let mut i = 0;
@@ -168,7 +189,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--preset" => o.preset = Some(val(&mut i)?),
             "--medium" => o.medium = Some(val(&mut i)?),
             "--deck" => o.deck = Some(val(&mut i)?),
-            "--no-split" => o.no_split = true,
+            "--split" => o.split = true,
+            // the default now; still accepted
+            "--no-split" => o.split = false,
             "--batch" => o.batch = true,
             "--cleaned" => o.cleaned = true,
             "--out" => o.out = Some(val(&mut i)?),
@@ -176,13 +199,18 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--target" => o.target = Some(val(&mut i)?.parse().map_err(|_| "--target takes a number")?),
             "--ceiling" => o.ceiling = Some(val(&mut i)?.parse().map_err(|_| "--ceiling takes a number")?),
             "--album-mode" => o.album_mode = true,
-            "--no-level" => o.no_level = true,
+            "--level" => o.level = true,
+            // the default now; still accepted
+            "--no-level" => o.level = false,
+            "--fades" => o.fades = true,
             "--artist" => o.artist = Some(val(&mut i)?),
             "--album" => o.album = Some(val(&mut i)?),
             "--album-artist" => o.album_artist = Some(val(&mut i)?),
             "--year" => o.year = Some(val(&mut i)?),
             "--genre" => o.genre = Some(val(&mut i)?),
             "--cover" => o.cover = Some(val(&mut i)?),
+            "--format" => o.format = Some(val(&mut i)?),
+            "--lineage" => o.lineage = Some(val(&mut i)?),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             s => {
                 let p = project::expand_home(s);
@@ -237,6 +265,7 @@ fn process(args: &[String]) -> Result<(), String> {
                 for w in &r.warnings {
                     println!("  note: {w}");
                 }
+                println!("  checked: {} file(s) read back in full; sums in {}", r.verified.len(), r.checksums.display());
             }
             Err(e) => {
                 failed += 1;
@@ -260,17 +289,21 @@ fn job_options(o: &Opts) -> batch::JobOptions {
             target_lufs: o.target,
             ceiling_dbtp: o.ceiling,
             album_mode: o.album_mode,
-            no_level: o.no_level,
+            level: o.level,
+            no_level: false,
+            fades: o.fades,
         },
         medium: o.medium.clone(),
         deck: o.deck.clone(),
-        no_split: o.no_split,
+        split: o.split,
         artist: o.artist.clone(),
         album: o.album.clone(),
         album_artist: o.album_artist.clone(),
         year: o.year.clone(),
         genre: o.genre.clone(),
         cover: o.cover.clone(),
+        format: o.format.clone(),
+        lineage: o.lineage.clone(),
     }
 }
 
@@ -360,6 +393,33 @@ fn verify(args: &[String]) -> Result<(), String> {
     if bad > 0 {
         Err(format!("{bad} file(s) not bit-perfect"))
     } else {
+        Ok(())
+    }
+}
+
+fn check(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("check needs a file or folder".into());
+    }
+    let mut bad = 0;
+    let mut n = 0;
+    for a in args {
+        let path = project::expand_home(a);
+        for v in runout_engine::verify::check_folder(&path).map_err(|e| e.to_string())? {
+            n += 1;
+            if !v.ok {
+                bad += 1;
+            }
+            println!("{} {}\n     {}", if v.ok { "ok  " } else { "FAIL" }, v.path, v.note);
+        }
+    }
+    if n == 0 {
+        return Err("no FLAC files found".into());
+    }
+    if bad > 0 {
+        Err(format!("{bad} of {n} check(s) failed"))
+    } else {
+        println!("all {n} check(s) passed");
         Ok(())
     }
 }

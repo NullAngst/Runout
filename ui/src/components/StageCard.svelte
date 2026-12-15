@@ -1,5 +1,7 @@
 <script lang="ts">
-  // One restoration stage: on/off switch, Auto button, main controls, Advanced fold.
+  // One restoration stage: on/off switch, Auto button, main controls, Advanced
+  // fold. The controls stay on show when the stage is off, dimmed, so every
+  // value (Denoise's Smoothing, say) can be seen and set before switching on.
   import type { Snippet } from 'svelte';
   let { title, enabled, tip, onToggle, onAuto, children, advanced, badge = '', fixed = false }: {
     title: string; enabled: boolean; tip: string; onToggle?: (on: boolean) => void; onAuto?: () => void;

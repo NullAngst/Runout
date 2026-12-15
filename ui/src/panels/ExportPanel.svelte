@@ -3,7 +3,7 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import { api } from '../lib/api';
   import { ui, edit, fail } from '../lib/store.svelte';
-  import { openExport } from '../lib/actions';
+  import { openExport, checkFolder } from '../lib/actions';
 
   const p = $derived(ui.view?.project);
   const kinds: [string, string, string][] = [
@@ -33,6 +33,7 @@
 <div class="col gap">
   <h2>Export</h2>
   <p class="muted small">Every export writes the cleaned tracks as tagged FLAC and the untouched raw capture of each side as WAV. Each export renders from the original audio through the full chain.</p>
+  <p class="muted small">Every file is then read back in full and checked: each FLAC is decoded start to finish by a second decoder, every frame checksum and the MD5 verified, every sample compared with what went in. Only then does it get its real name. Last, <span class="mono">checksums.sha256</span> goes next to them, so <span class="mono">sha256sum -c checksums.sha256</span> or Check files proves nothing changed later.</p>
   {#if p.chain.digital}<p class="muted small">Digital source: with every stage off, the FLAC is bit-identical to what came off the S/PDIF input.</p>{/if}
 
   <div class="row" title="Decides the folder layout and the tags">
@@ -65,6 +66,12 @@
       <input type="text" class="grow" value={(p.album as any)[k]} onkeydown={(e) => e.stopPropagation()}
         onchange={(e) => { const v = (e.target as HTMLInputElement).value; edit('Album info', (p) => ((p.album as any)[k] = v)); }} /></label>
   {/each}
+  <label class="row field" title="What it was released as: 6LP, 4LP 180G Black Vinyl, a Discogs link. Goes in the info file."><span class="lab">Format</span>
+    <input type="text" class="grow" value={p.album.format} placeholder="e.g. 2LP" onkeydown={(e) => e.stopPropagation()}
+      onchange={(e) => { const v = (e.target as HTMLInputElement).value; edit('Format', (p) => (p.album.format = v)); }} /></label>
+  <label class="row field" title="How it got from the source to these files. Goes in the info file."><span class="lab">Lineage</span>
+    <input type="text" class="grow" value={p.album.lineage} placeholder="Deck -> cart -> interface -> Runout" onkeydown={(e) => e.stopPropagation()}
+      onchange={(e) => { const v = (e.target as HTMLInputElement).value; edit('Lineage', (p) => (p.album.lineage = v)); }} /></label>
   <label class="col"><span>Cover art</span>
     <div class="row">
       <span class="mono small grow path">{p.album.cover_path || 'none'}</span>
@@ -76,11 +83,13 @@
   <div class="sep"></div>
   <button class="primary" onclick={openExport} disabled={!!ui.tick.busy} title="Name the tracks and export (Ctrl+E)">Export...<span class="key">Ctrl+E</span></button>
   <button onclick={() => (ui.dialog = 'batch')} title="Load folders, apply a preset, export. No listening required. (Ctrl+B)">Batch mode<span class="key">Ctrl+B</span></button>
+  <button onclick={checkFolder} disabled={!!ui.tick.busy} title="Read back every FLAC in a folder in full, and its checksum file if it has one. For exports from older versions, or to check a folder again.">Check files...</button>
 
   {#if ui.lastExport}
     <div class="sep"></div>
     <h3>Last export</h3>
     <p class="mono small selectable">{ui.lastExport.album_dir}</p>
+    <p class="small accent">{ui.lastExport.verified.length} file(s) read back and checked. Checksums in checksums.sha256.</p>
     <div class="row">
       <button onclick={() => api.openFolder(ui.lastExport!.album_dir).catch(fail)}>Open folder</button>
       <button onclick={() => (ui.dialog = 'report')}>Report</button>
