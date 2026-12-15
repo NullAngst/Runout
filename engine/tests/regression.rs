@@ -71,7 +71,14 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-const REPORT_KEEP: &[&str] = &["  Clicks repaired:", "  Noise floor:", "  Loudness:", "  True peak:", "  NOTE:", "  Chain:", "  File:", "  Cleaned import:", "Leveling:", "Output:"];
+/// Report lines that carry the analysis numbers, per track, in track order.
+const TRACK_KEEP: &[&str] = &["  Clicks repaired:", "  Noise floor:", "  Loudness:", "  True peak:", "  NOTE:", "  Chain:", "  Cleaned import:"];
+/// Lines about the whole export. The info file moved them under Notes, after
+/// the tracklisting, so they are compared apart from the track lines.
+const EXPORT_KEEP: &[&str] = &["Leveling:", "Output:"];
+// The golden "  File: NAME (depth, rate)" lines are covered by the FLAC
+// checks above: every golden path is found and its format compared. The info
+// file names each track by its title instead.
 
 fn tmpdir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("runout-regr-{tag}-{}", std::process::id()));
@@ -155,9 +162,16 @@ fn vinyl_exports_match_the_goldens() {
         }
         let report = files.iter().find(|f| f.ends_with("Runout report.txt")).unwrap_or_else(|| panic!("{name}: no report"));
         let txt = std::fs::read_to_string(report).unwrap();
-        let got: Vec<String> = txt.lines().filter(|l| REPORT_KEEP.iter().any(|k| l.starts_with(k))).map(|l| l.to_string()).collect();
-        let want: Vec<String> = job["report"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
-        assert_eq!(got, want, "{name}: analysis numbers in the report changed");
+        let want_all: Vec<String> = job["report"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
+        for keep in [TRACK_KEEP, EXPORT_KEEP] {
+            let got: Vec<String> = txt.lines().filter(|l| keep.iter().any(|k| l.starts_with(k))).map(|l| l.to_string()).collect();
+            let want: Vec<String> = want_all.iter().filter(|l| keep.iter().any(|k| l.starts_with(k))).cloned().collect();
+            assert_eq!(got, want, "{name}: analysis numbers in the report changed");
+        }
+        // one track block per golden file, in the same order
+        let file_lines = want_all.iter().filter(|l| l.starts_with("  File:")).count();
+        let blocks = txt.lines().filter(|l| l.starts_with("  SHA256: ")).count();
+        assert_eq!(file_lines, blocks, "{name}: track count in the report");
         // the album folder sits under an artist folder now
         let flac = files.iter().find(|f| f.extension().map(|e| e == "flac").unwrap_or(false)).unwrap();
         assert_eq!(rel(flac).split('/').count(), 3, "{name}: {{root}}/{{artist}}/{{album artist}} - {{album}}/file");

@@ -44,6 +44,11 @@ fn rel(dir: &Path, p: &Path) -> Result<String> {
 
 /// Hash `files` (all inside `dir`) and write the checksum file. Returns its path.
 pub fn write(dir: &Path, files: &[PathBuf]) -> Result<PathBuf> {
+    write_known(dir, files, &Default::default())
+}
+
+/// `write`, reusing hashes already taken for some of the files.
+pub fn write_known(dir: &Path, files: &[PathBuf], known: &std::collections::HashMap<PathBuf, String>) -> Result<PathBuf> {
     let mut lines = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for f in files {
@@ -51,7 +56,11 @@ pub fn write(dir: &Path, files: &[PathBuf]) -> Result<PathBuf> {
         if r == SUMS_FILE || !seen.insert(r.clone()) {
             continue;
         }
-        lines.push(format!("{}  {}", sha256_file(f)?, r));
+        let h = match known.get(f) {
+            Some(h) => h.clone(),
+            None => sha256_file(f)?,
+        };
+        lines.push(format!("{h}  {r}"));
     }
     let out = dir.join(SUMS_FILE);
     let tmp = dir.join(format!(".{SUMS_FILE}.tmp"));

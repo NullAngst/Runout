@@ -287,11 +287,6 @@ pub fn load_cover(path: &Path) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn fmt_time(s: f64) -> String {
-    let m = (s / 60.0).floor();
-    format!("{}:{:06.3}", m as u64, s - m * 60.0)
-}
-
 /// Make sure every track has a fresh analysis (needed for leveling gains).
 pub fn ensure_analysis(p: &mut Project, sources: &Sources, progress: &(dyn Fn(f32, String) + Sync), cancel: &AtomicBool) -> Result<()> {
     let stale: Vec<u64> = p.ordered_tracks().iter().filter(|t| !p.analysis_fresh(t)).map(|t| t.id).collect();
@@ -340,7 +335,9 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
     let mut verified: Vec<String> = Vec::new();
     let order: Vec<Track> = p.ordered_tracks().into_iter().cloned().collect();
     let total = order.len();
-    let mut lines: Vec<String> = Vec::new();
+    let mut info: Vec<crate::info_file::InfoTrack> = Vec::new();
+    // file hashes taken once, for the info file and checksums.sha256
+    let mut sums: HashMap<PathBuf, String> = HashMap::new();
     for (i, t) in order.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -439,31 +436,17 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
         };
         std::fs::rename(&tmp, &path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
         verified.push(format!("{name}.flac: decoded in full, {} frames, every sample as written{}", check.frames, if check.md5_ok { ", MD5 matches" } else { "" }));
+        let sha = crate::checksums::sha256_file(&path)?;
+        sums.insert(path.clone(), sha.clone());
         files.push(path);
 
-        // report lines
+        // the track's block in the info file
         let an = p.track(t.id).and_then(|x| x.analysis.clone()).unwrap_or_default();
         let gain = p.gain_for(t);
-        let mut l = vec![format!("{} {}", t.number.map(|n| format!("{n:02}.")).unwrap_or_else(|| "--".into()), title)];
-        l.push(format!("  File: {name}.flac ({bits}-bit, {out_rate} Hz{})", if out_ch == 1 { ", mono" } else { "" }));
-        l.push(format!("  Source: {}, {} to {}", srcmeta.name, fmt_time(t.start_s), fmt_time(t.end_s)));
-        if !t.joins.is_empty() {
-            l.push(format!("  Cuts: {} taken out, {:.2} s in all", t.joins.len(), crate::cuts::cut_seconds(t)));
-        }
-        if !pass {
-            let (fi, fo) = p.fades_of(t);
-            l.push(if fi > 0.0 || fo > 0.0 { format!("  Edges: fade in {fi:.0} ms, fade out {fo:.0} ms") } else { "  Edges: as captured, no fades".to_string() });
-        }
-        l.push(format!(
-            "  Verified: read back in full, {} frames, every sample as written{}{}",
-            check.frames,
-            if check.md5_ok { ", MD5 matches" } else { "" },
-            if plain_frames > 0 { format!(" ({plain_frames} frames stored uncompressed, since compressing them made them bigger)") } else { String::new() }
-        ));
+        let mut l: Vec<String> = Vec::new();
         if pass {
             l.push("  Cleaned import: passed through untouched, tags only".into());
         } else {
-            l.push(format!("  Settings: {}", if t.chain.is_some() { "own settings for this track" } else { "project settings" }));
             l.push(format!("  Chain: {}", describe_chain(&chain, &srcmeta.fx)));
             l.push(format!("  Clicks repaired: {}, crackle ticks: {}", an.clicks, an.crackles));
             for extra in tape_report_lines(&chain, &srcmeta.fx, &an) {
@@ -482,7 +465,13 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
                 warnings.push(format!("{}: {:.1} dB short of target", title, gain.short_db));
             }
         }
-        lines.push(l.join("\n"));
+        if !t.joins.is_empty() {
+            l.push(format!("  Cuts: {} taken out, {:.2} s in all", t.joins.len(), crate::cuts::cut_seconds(t)));
+        }
+        if plain_frames > 0 {
+            l.push(format!("  Stored: {plain_frames} frames uncompressed, since compressing them made them bigger"));
+        }
+        info.push(crate::info_file::InfoTrack { number: t.number, title: title.clone(), runtime_s: check.samples as f64 / out_rate.max(1) as f64, sha256: sums[&dir.join(format!("{name}.flac"))].clone(), lines: l });
     }
 
     // Raw captures
@@ -511,22 +500,19 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
         files.push(dest);
     }
 
-    // Report
+    // Info file: the header and tracklisting, then how the export was made
     let album_lufs = p.album_lufs();
-    let mut rep = String::new();
-    rep.push_str("Runout processing report\n");
-    rep.push_str(&format!("Album: {} - {}\n", p.album.album_artist.trim().is_empty().then(|| p.album.artist.clone()).unwrap_or(p.album.album_artist.clone()), p.album.album));
-    rep.push_str(&format!("Exported: {} UTC\n", utc_now()));
-    rep.push_str(&format!(
-        "Medium: {}{}{}\n",
+    let mut notes: Vec<String> = Vec::new();
+    notes.push(format!(
+        "Medium: {}{}{}",
         p.medium.preset.name,
         p.medium.condition.as_ref().and_then(|c| crate::presets::find(c)).map(|c| format!(", condition: {}", c.name)).unwrap_or_default(),
         p.deck.as_ref().map(|d| format!(", deck: {}", crate::media::find_deck(d).map(|x| x.name).unwrap_or_else(|| d.clone()))).unwrap_or_default()
     ));
     let lv = &p.chain.level;
     if lv.enabled {
-        rep.push_str(&format!(
-            "Leveling: {} mode, target {:.1} LUFS, ceiling {:.1} dBTP, limiter cap {:.1} dB{}\n",
+        notes.push(format!(
+            "Leveling: {} mode, target {:.1} LUFS, ceiling {:.1} dBTP, limiter cap {:.1} dB{}",
             if lv.mode == crate::chain::LevelMode::Album { "album" } else { "track" },
             lv.target_lufs,
             lv.ceiling_dbtp,
@@ -534,30 +520,24 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
             album_lufs.map(|a| format!(", album loudness {:.1} LUFS (duration weighted)", a)).unwrap_or_default()
         ));
     } else {
-        rep.push_str("Leveling: off, every track at its captured level\n");
+        notes.push("Leveling: off, every track at its captured level".into());
     }
-    rep.push_str(if p.fades.enabled { "Track edges: each track fades in and out by its own fade times\n" } else { "Track edges: as captured, no fades\n" });
-    rep.push_str(&format!("Verification: every file was read back in full and checked; SHA-256 sums in {}\n", crate::checksums::SUMS_FILE));
     if p.chain.digital {
-        rep.push_str("Output: FLAC at the source rate and depth, rounded without dither (untouched samples are bit-identical)\n\n");
+        notes.push("Output: FLAC at the source rate and depth, rounded without dither (untouched samples are bit-identical)".into());
     } else if p.export.rate > 0 || p.export.channels > 0 || !p.export.dither {
-        rep.push_str(&format!(
-            "Output: FLAC, {}-bit{}{}\n\n",
+        notes.push(format!(
+            "Output: FLAC, {}-bit{}{}",
             p.export.bit_depth,
             if p.export.dither { " with TPDF dither" } else { "" },
             if p.export.rate > 0 { format!(", {} Hz", p.export.rate) } else { String::new() }
         ));
     } else {
-        rep.push_str(&format!("Output: FLAC, {}-bit{}\n\n", p.export.bit_depth, if p.export.bit_depth == 16 { " with TPDF dither" } else { "" }));
+        notes.push(format!("Output: FLAC, {}-bit{}", p.export.bit_depth, if p.export.bit_depth == 16 { " with TPDF dither" } else { "" }));
     }
-    rep.push_str(&lines.join("\n\n"));
-    rep.push('\n');
-    if !warnings.is_empty() {
-        rep.push_str("\nWarnings:\n");
-        for w in &warnings {
-            rep.push_str(&format!("  {w}\n"));
-        }
-    }
+    notes.push(if p.fades.enabled { "Track edges: each track fades in and out by its own fade times".into() } else { "Track edges: as captured, no fades".into() });
+    notes.push(format!("Verification: every file was read back in full and checked; SHA-256 sums in {}", crate::checksums::SUMS_FILE));
+    notes.push(format!("Exported: {} UTC with Runout {}", utc_now(), env!("CARGO_PKG_VERSION")));
+    let rep = crate::info_file::render(p, &info, &notes, &warnings);
     let report = dir.join("Runout report.txt");
     std::fs::write(&report, rep).map_err(|e| Error::Io(e.to_string()))?;
     // the fully resolved medium, condition and deck, next to the report
@@ -578,7 +558,7 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
     }
     summed.push(report.clone());
     summed.push(dir.join("preset.json"));
-    let checksums = crate::checksums::write(&dir, &summed)?;
+    let checksums = crate::checksums::write_known(&dir, &summed, &sums)?;
     progress(1.0, "Done".into());
     Ok(ExportResult { album_dir: dir, files, report, warnings, verified, checksums })
 }

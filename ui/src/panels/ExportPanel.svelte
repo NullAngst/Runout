@@ -66,6 +66,12 @@
       <input type="text" class="grow" value={(p.album as any)[k]} onkeydown={(e) => e.stopPropagation()}
         onchange={(e) => { const v = (e.target as HTMLInputElement).value; edit('Album info', (p) => ((p.album as any)[k] = v)); }} /></label>
   {/each}
+  <label class="row field" title="What it was released as: 6LP, 4LP 180G Black Vinyl, a Discogs link. Goes in the info file."><span class="lab">Format</span>
+    <input type="text" class="grow" value={p.album.format} placeholder="e.g. 2LP" onkeydown={(e) => e.stopPropagation()}
+      onchange={(e) => { const v = (e.target as HTMLInputElement).value; edit('Format', (p) => (p.album.format = v)); }} /></label>
+  <label class="row field" title="How it got from the source to these files. Goes in the info file."><span class="lab">Lineage</span>
+    <input type="text" class="grow" value={p.album.lineage} placeholder="Deck -> cart -> interface -> Runout" onkeydown={(e) => e.stopPropagation()}
+      onchange={(e) => { const v = (e.target as HTMLInputElement).value; edit('Lineage', (p) => (p.album.lineage = v)); }} /></label>
   <label class="col"><span>Cover art</span>
     <div class="row">
       <span class="mono small grow path">{p.album.cover_path || 'none'}</span>

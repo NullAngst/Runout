@@ -51,6 +51,8 @@ USAGE
       --fades           fade each track in (50 ms) and out (500 ms)
       --artist, --album, --album-artist, --year, --genre TEXT
       --cover FILE      cover image, embedded and saved as cover.jpg
+      --format TEXT     release format for the info file: 6LP, 2CD, a Discogs link
+      --lineage TEXT    lineage for the info file: deck -> cart -> interface -> Runout
 
   runout analyze FILE...
       Loudness, true peak, clicks per second, hum, noise floor, reference tone.
@@ -147,6 +149,8 @@ struct Opts {
     year: Option<String>,
     genre: Option<String>,
     cover: Option<String>,
+    format: Option<String>,
+    lineage: Option<String>,
     paths: Vec<PathBuf>,
 }
 
@@ -171,6 +175,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         year: None,
         genre: None,
         cover: None,
+        format: None,
+        lineage: None,
         paths: Vec::new(),
     };
     let mut i = 0;
@@ -203,6 +209,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--year" => o.year = Some(val(&mut i)?),
             "--genre" => o.genre = Some(val(&mut i)?),
             "--cover" => o.cover = Some(val(&mut i)?),
+            "--format" => o.format = Some(val(&mut i)?),
+            "--lineage" => o.lineage = Some(val(&mut i)?),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             s => {
                 let p = project::expand_home(s);
@@ -294,6 +302,8 @@ fn job_options(o: &Opts) -> batch::JobOptions {
         year: o.year.clone(),
         genre: o.genre.clone(),
         cover: o.cover.clone(),
+        format: o.format.clone(),
+        lineage: o.lineage.clone(),
     }
 }
 

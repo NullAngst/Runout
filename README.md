@@ -49,7 +49,33 @@ Every stage has an Auto button where one makes sense. Any track can get its own 
 | Mixtape | Compilations, radio rips, mixes | `Mixtapes/{title}/{track:02}. {artist} - {title}.flac` |
 | Recording | Dictation, family tapes, airchecks, lectures | `Recordings/{date} {title}/{part:02}. {title}.flac` |
 
-Vinyl is 16-bit with TPDF dither by default, tape is 24-bit, digital keeps the source's word length. The untouched raw capture of each side goes in `Raw/` as WAV. Cover art is embedded and saved as `cover.jpg`. Files get a `MEDIA` tag (Vinyl, Cassette, Reel-to-reel, DAT and so on) and, where they say something, `RUNOUT_MEDIUM`, `RUNOUT_SPEED`, `RUNOUT_NR` and `RUNOUT_DECK`. A processing report lists every track's settings, clicks and dropouts repaired, noise floor and loudness before and after, and true peak, and a `preset.json` beside it records the medium, condition and deck the export used. After export, every file is measured again; with leveling on, anything over the ceiling is re-rendered with a lower ceiling.
+Vinyl is 16-bit with TPDF dither by default, tape is 24-bit, digital keeps the source's word length. The untouched raw capture of each side goes in `Raw/` as WAV. Cover art is embedded and saved as `cover.jpg`. Files get a `MEDIA` tag (Vinyl, Cassette, Reel-to-reel, DAT and so on) and, where they say something, `RUNOUT_MEDIUM`, `RUNOUT_SPEED`, `RUNOUT_NR` and `RUNOUT_DECK`. An info file, `Runout report.txt`, goes with them, laid out like this:
+
+```
+======================================================================
+                   The Band - Live at the Hall 1979
+======================================================================
+
+Artist...............: The Band
+Album................: Live at the Hall 1979
+Format...............: 4LP 180G Black Vinyl
+Lineage..............: Technics SL-1200 -> AT-OC9 -> RME ADI-2 -> Runout -> FLAC
+Runtime..............: 01:12:09
+
+======================================================================
+                             Tracklisting
+======================================================================
+
+01. Opening - 4:21
+  SHA256: 36cabb56c6e0ed312dac42e917ba6fd09e6b63649d620538492fda4f890fb0e7
+  Chain: rumble 20 Hz 24 dB/oct, declick 13.0 dB/2.0 ms, decrackle 10.5 dB, denoise 6.0 dB, smoothing 50%
+  Clicks repaired: 12, crackle ticks: 2
+  Noise floor: -29.5 -> -29.6 dBFS (0.1 dB lower)
+  Loudness: -20.5 LUFS -> -20.5 LUFS (gain +0.0 dB), LRA 2.0 LU
+  True peak: -16.96 dBTP -> -16.96 dBTP, limiter at most 0.0 dB
+```
+
+Artist and Album come from the export fields. Format and Lineage are free text you fill in the Export dialog (or the Export step): `6LP`, `4LP 180G Black Vinyl`, a Discogs link, whatever says what it is. Each is left out when empty. Every track gets its file's SHA-256, the same one `checksums.sha256` holds, and tape stages, cuts and limiter notes add their own lines when they did something. A Notes section after the tracklisting says how the export was made: medium, leveling, output format, track edges, verification. A `preset.json` beside it records the medium, condition and deck the export used. After export, every file is measured again; with leveling on, anything over the ceiling is re-rendered with a lower ceiling.
 
 **Export verification.** Every exported file is read back and checked before it counts. A FLAC is written under a temporary name, tagged, then decoded start to finish by claxon, a second FLAC decoder separate from the encoder: every frame header CRC and frame CRC, the length STREAMINFO declares, the frame sizes, the MD5 of the audio, and every decoded sample against the samples that went in. Only a file that passes gets its real name; one that fails is written again from scratch, and if it fails twice the export stops with the reason. Raw WAVs are compared byte for byte with the capture they were copied from. Last, `checksums.sha256` goes in the album folder, covering every file the export wrote, so `sha256sum -c checksums.sha256` from that folder (or Check files in the Export step, or `runout check`) proves nothing changed later.
 

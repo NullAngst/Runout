@@ -89,7 +89,7 @@ export interface MediaInfo { media: MediumPreset[]; families: [Family, string][]
 export interface TrackFades { enabled: boolean; in_ms: number; out_ms: number }
 export interface Project {
   version: number; name: string; chain: Chain; sources: Source[]; tracks: Track[];
-  album: { artist: string; album: string; album_artist: string; year: string; genre: string; cover_path: string | null };
+  album: { artist: string; album: string; album_artist: string; year: string; genre: string; cover_path: string | null; format: string; lineage: string };
   split: SplitSettings;
   fades: TrackFades;
   export: { bit_depth: number; root: string; kind: ExportKind; rate: number; channels: number; dither: boolean };

@@ -211,5 +211,10 @@ fn a_track_change_plays_straight_through_and_cuts_come_out() {
     assert!(v.iter().all(|x| x.ok), "{v:?}");
     let report = std::fs::read_to_string(&res.report).unwrap();
     assert!(report.contains("Leveling: off") && report.contains("Track edges: as captured") && report.contains("Cuts: 1 taken out"));
+    assert!(report.contains("Artist...............: Band") && report.contains("Runtime..............: 00:00:18"), "{report}");
+    // the hash in the info file is the one in checksums.sha256
+    let sums = std::fs::read_to_string(res.checksums.clone()).unwrap();
+    let h = sums.lines().find(|l| l.ends_with("01. Song 1.flac")).unwrap().split_whitespace().next().unwrap().to_string();
+    assert!(report.contains(&format!("01. Song 1 - 0:10\n  SHA256: {h}\n")), "{report}");
     let _ = std::fs::remove_dir_all(&d);
 }

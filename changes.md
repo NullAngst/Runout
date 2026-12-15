@@ -19,6 +19,8 @@
 * Themes: System (new default, follows the desktop), Light and Dark with AUD_2_SBD's colors, plus Verdigris and the Kawaii pair. The timeline playhead, selection, boundaries and cuts follow the theme; before, the playhead and boundaries used a color no theme defined and did not show
 * CLI: `--split`, `--level` and `--fades` ask for what used to happen by default; `--no-split` and `--no-level` are still accepted
 * Releases: the Build AppImage workflow runs by hand on a release tag, uploads with `gh release upload --clobber` and sets the release notes from changes.md. Pushes and pull requests run a new Checks workflow
+* New info file layout (`Runout report.txt`): an Artist / Album / Format / Lineage / Runtime header, then the tracklisting with each track's runtime, file SHA-256 and what was done to it, then Notes on how the export was made
+* Format and Lineage fields in the Export dialog and the Export step (and `--format`, `--lineage` on the CLI), free text, left out of the info file when empty
 * Added README.md sections, maintenance.md and this file
 
 Reasons for changes: fading every track out to silence and back in, and leveling each track to its own target, made a live recording dip and jump at every track change. Auto-split was not wanted at all. There was no way to take a bad spot out. Smoothing could not be found while Denoise was off. Some exports came out damaged: on loud 24-bit material flacenc's estimate picked encodings many times bigger than PCM, some past what the file header can describe, which some players stop on and some stutter through, and a long loud export could run out of memory partway through writing the file. Nothing checked an export after writing it.

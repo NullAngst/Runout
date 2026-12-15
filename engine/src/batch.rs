@@ -127,6 +127,10 @@ pub struct JobOptions {
     pub year: Option<String>,
     pub genre: Option<String>,
     pub cover: Option<String>,
+    /// For the info file: "6LP", a Discogs link.
+    pub format: Option<String>,
+    /// For the info file: deck -> cart -> interface -> Runout.
+    pub lineage: Option<String>,
 }
 
 /// Build the project for one headless job: a folder (one album) or a run of
@@ -205,6 +209,8 @@ pub fn job_project(job: &[PathBuf], o: &JobOptions, preset: Option<&Preset>, log
     set(&mut p.album.album_artist, &o.album_artist);
     set(&mut p.album.year, &o.year);
     set(&mut p.album.genre, &o.genre);
+    set(&mut p.album.format, &o.format);
+    set(&mut p.album.lineage, &o.lineage);
     if let Some(c) = &o.cover {
         let cp = project::expand_home(c);
         p.album.cover_path = Some(std::fs::canonicalize(&cp).unwrap_or(cp).to_string_lossy().to_string());

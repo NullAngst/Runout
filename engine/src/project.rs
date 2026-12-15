@@ -155,6 +155,12 @@ pub struct AlbumInfo {
     pub year: String,
     pub genre: String,
     pub cover_path: Option<String>,
+    /// What it was released as, for the info file: "6LP", "4LP 180G Black
+    /// Vinyl", a Discogs link. Free text.
+    pub format: String,
+    /// How it got here, for the info file: "Technics SL-1200 -> AT-OC9 ->
+    /// RME ADI-2 -> Runout". Free text.
+    pub lineage: String,
 }
 
 /// Fades at track edges, for the whole project.
