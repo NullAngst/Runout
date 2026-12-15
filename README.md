@@ -250,7 +250,7 @@ Nothing builds or releases on a push or a tag push. Pushes to main and pull requ
 1. Add an entry for the release at the top of `changes.md`, since the build uses the newest entry as the release notes.
 2. Bump the version in `package.json`, `app/tauri.conf.json` and the three `Cargo.toml` files (engine, app, cli).
 3. On GitHub, go to Releases and press Draft a new release.
-4. Under Choose a tag, type a new tag like `v0.2.0` and pick Create new tag on publish.
+4. Under Choose a tag, type a new tag like `V1.2.0` and pick Create new tag on publish.
 5. Give it a title and publish it. The notes can stay empty; the build fills them in.
 6. Go to Actions and click the Build AppImage workflow.
 7. Press Run workflow, pick the tag you just made under "Use workflow from", and run it.

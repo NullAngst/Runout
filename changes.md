@@ -1,6 +1,6 @@
 # Changes
 
-2026.12.15 - v0.2.0 - UX overhaul / Backend overhaul / Export fixes
+2026.12.15 - v1.2.0 - UX overhaul / Backend overhaul / Export fixes
 
 * Tracks play as captured by default: no fades at track edges, no leveling, nothing muted or turned down. A live recording runs straight through every track change
 * Fades at track edges are a switch in the Split step; each track keeps its own fade times
