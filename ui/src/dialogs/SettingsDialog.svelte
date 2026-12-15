@@ -11,12 +11,8 @@
   const decks = $derived(ui.media?.decks ?? []);
   const families = $derived((ui.media?.families ?? []).filter(([f]) => f !== 'digital' && f !== 'generic'));
 
-  async function theme(id: string) {
+  function theme(id: string) {
     applyTheme(id);
-    try {
-      const s = await api.setTheme(id);
-      if (ui.info) ui.info.settings = s;
-    } catch (e) { fail(e); }
   }
 
   async function saveRoot() {
@@ -67,6 +63,7 @@
     <header><h2 class="grow">Settings</h2></header>
     <div class="body col">
       <h3>Theme</h3>
+      <p class="muted small">System follows the desktop's light or dark setting, with AUD_2_SBD's Light and Dark colors.</p>
       <div class="row wrap">
         {#each THEMES as [id, name]}
           <button class="swatch" class:on={ui.theme === id} onclick={() => theme(id)}>{name}</button>

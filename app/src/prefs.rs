@@ -26,8 +26,14 @@ pub struct Prefs {
     pub input_device: Option<String>,
     pub recent: Vec<String>,
     pub auto_stop_s: Option<f32>,
-    /// verdigris (the default), light, dark, kawaii-light, kawaii-dark.
+    /// system (the default: Light or Dark, following the desktop), light,
+    /// dark, verdigris, kawaii-light, kawaii-dark.
     pub theme: String,
+    /// 2 once the theme default became System. Settings saved before that
+    /// with Verdigris, the old default, move to System once. Missing in an
+    /// old settings file reads as 0, not as the struct default.
+    #[serde(default)]
+    pub theme_version: u32,
     /// Deck profile picked for each medium family.
     pub deck_by_family: std::collections::BTreeMap<String, String>,
     /// The medium the last new project used, preselected on the next one.
@@ -44,7 +50,8 @@ impl Default for Prefs {
             input_device: None,
             recent: Vec::new(),
             auto_stop_s: None,
-            theme: "verdigris".into(),
+            theme: "system".into(),
+            theme_version: 2,
             deck_by_family: Default::default(),
             last_medium: None,
             library_root: None,
@@ -55,7 +62,14 @@ impl Default for Prefs {
 
 impl Prefs {
     pub fn load() -> Self {
-        std::fs::read_to_string(config_dir().join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut p: Prefs = std::fs::read_to_string(config_dir().join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        if p.theme_version < 2 {
+            if p.theme == "verdigris" {
+                p.theme = "system".into();
+            }
+            p.theme_version = 2;
+        }
+        p
     }
     pub fn save(&self) {
         let d = config_dir();

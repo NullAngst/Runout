@@ -12,6 +12,8 @@
   // svelte-ignore state_referenced_locally
   let medium = $state(ui.view?.project.medium.id ?? ui.info?.settings.last_medium ?? 'vinyl-lp');
   let bits = $state(16);
+  let level = $state(false);
+  let fades = $state(false);
 
   $effect(() => {
     if (!ui.presets.length) api.presets().then((p) => (ui.presets = p)).catch(fail);
@@ -31,7 +33,7 @@
     const sel = folders.filter((f) => f.on).map((f) => f.path);
     try {
       ui.dialog = null;
-      await api.batchRun(sel, preset || null, { cleaned, export_root: root, bit_depth: bits, target_lufs: null, ceiling_dbtp: null, album_mode: false, no_level: false }, medium);
+      await api.batchRun(sel, preset || null, { cleaned, export_root: root, bit_depth: bits, target_lufs: null, ceiling_dbtp: null, album_mode: false, level, no_level: false, fades }, medium);
     } catch (e) { fail(e); }
   }
 </script>
@@ -40,7 +42,7 @@
   <div class="modal">
     <header><h2 class="grow">Batch mode</h2></header>
     <div class="body col">
-      <p class="muted small">Tune one record by hand, save the settings as a preset, then run the rest here. Each folder is one album: files in tag order, subfolders as discs. Leveling uses the preset's settings.</p>
+      <p class="muted small">Tune one record by hand, save the settings as a preset, then run the rest here. Each folder is one album: files in tag order, subfolders as discs. Files keep their captured level and edges unless you switch leveling or fades on below. Every exported file is read back and checked.</p>
       <div class="row"><button onclick={pick}>Add folder...</button><span class="muted small">Pick an album, or a folder of albums.</span></div>
       <div class="list">
         {#each folders as f, i (f.path)}
@@ -63,6 +65,9 @@
       <div class="row"><span style="width:90px" class="muted">FLAC</span>
         <button class:on={bits === 16} onclick={() => (bits = 16)}>16-bit</button>
         <button class:on={bits === 24} onclick={() => (bits = 24)}>24-bit</button></div>
+      <div class="row"><span style="width:90px" class="muted">Playback</span>
+        <label class="check" title="Level each track to the preset's loudness target with a true-peak limiter"><input type="checkbox" bind:checked={level} />Level to a target</label>
+        <label class="check" title="Fade each track in (50 ms) and out (500 ms)"><input type="checkbox" bind:checked={fades} />Fade track edges</label></div>
       <label class="row"><span style="width:90px">Export to</span><input type="text" class="grow mono" bind:value={root} /></label>
     </div>
     <footer>

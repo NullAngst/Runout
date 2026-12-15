@@ -752,6 +752,10 @@ pub fn apply_to_project(p: &mut Project, m: &MediumPreset, condition: Option<&Pr
     if old.wow.enabled && m.family == p.medium.preset.family {
         c.wow = old.wow.clone();
     }
+    // Leveling off stays off: a project playing as captured keeps doing so
+    // whatever medium it is switched to. A medium without leveling (digital)
+    // still turns it off.
+    c.level.enabled = c.level.enabled && old.level.enabled;
     p.chain = c;
     let speed_changed_unit = p.medium.preset.speed.unit != m.speed.unit;
     p.medium = MediumRef { id: m.id.clone(), preset: m.clone(), condition: condition.map(|c| c.id.clone()) };

@@ -198,5 +198,8 @@ pub fn apply(current: &Chain, preset: &Preset) -> Chain {
         c.channel = current.channel.clone();
         c.eq = current.eq.clone();
     }
+    // A condition preset never switches leveling on: playing as captured
+    // stays that way until leveling is switched on by hand.
+    c.level.enabled = c.level.enabled && current.level.enabled;
     c
 }

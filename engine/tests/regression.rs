@@ -86,6 +86,12 @@ fn run_job(job: &Value, work: &Path, folder: &Path) -> PathBuf {
     let out = work.join(job["name"].as_str().unwrap());
     let mut o = batch::JobOptions::default();
     o.batch.export_root = Some(out.to_string_lossy().to_string());
+    // The goldens were recorded when `runout process` split on silence,
+    // leveled and faded every track by default. Those are opt-in now, so ask
+    // for them: the audio has to come out bit for bit the same.
+    o.split = true;
+    o.batch.level = true;
+    o.batch.fades = true;
     let mut preset: Option<Preset> = None;
     let mut paths = Vec::new();
     let mut i = 0;
@@ -201,7 +207,9 @@ fn v1_shape(mut v: Value) -> Value {
 fn version_1_project_loads_as_vinyl_lp_and_renders_the_same() {
     let fx = golden("fixtures.json");
     let dir = repo().join("engine/tests/golden/v1-project.runout");
-    let p = Project::load(&dir).unwrap();
+    // as saved: the version 3 upgrade to playing as captured is checked in
+    // version_1_project_upgrades_to_playing_as_captured
+    let p = Project::load_file_as_saved(&dir.join("project.json")).unwrap();
     assert_eq!(p.medium.id, "vinyl-lp");
     assert_eq!(p.medium.preset, media::vinyl_lp());
     assert!(p.chain.new_stages_default());
@@ -215,18 +223,54 @@ fn version_1_project_loads_as_vinyl_lp_and_renders_the_same() {
     let full = render::render_range(&a, &s.fx, &p.chain, 0, runout_engine::chain::processed_frames(&a, &s.fx), false, false, false).out;
     assert_eq!(f32_sha256(&full), fx["v1_project_full_render_f32_sha256"].as_str().unwrap(), "full render changed");
     assert_eq!(p.track_key(&p.tracks[0]).to_string(), fx["v1_project_track_key"].as_str().unwrap(), "stored analyses would go stale");
-    // saving writes version 2 with the new field names only
+    // saving writes the current version with the new field names only
     let out = tmpdir("v1save");
     p.save(&out).unwrap();
     let txt = std::fs::read_to_string(out.join("project.json")).unwrap();
     let v: Value = serde_json::from_str(&txt).unwrap();
-    assert_eq!(v["version"], 2);
+    assert_eq!(v["version"], runout_engine::project::VERSION);
     assert!(txt.contains("\"fundamental_hz\"") && txt.contains("\"captured\"") && txt.contains("\"correct\""));
     assert!(!txt.contains("mains_hz") && !txt.contains("captured_rpm") && !txt.contains("correct_rpm"));
     let back = Project::load(&out).unwrap();
     assert_eq!(back.chain, p.chain);
     assert_eq!(back.sources, p.sources);
+    assert_eq!(back.fades, p.fades, "a saved version 3 project keeps its fade setting");
     let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn version_1_project_upgrades_to_playing_as_captured() {
+    let dir = repo().join("engine/tests/golden/v1-project.runout");
+    let saved = Project::load_file_as_saved(&dir.join("project.json")).unwrap();
+    let (p, notes) = Project::load_file_with_notes(&dir.join("project.json")).unwrap();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(!p.fades.enabled && !p.chain.level.enabled);
+    // the rest is the project as it was: chain, tracks with their own fade
+    // times, sources, album
+    let mut c = p.chain.clone();
+    c.level.enabled = true;
+    assert_eq!(c, saved.chain);
+    assert_eq!(p.tracks, saved.tracks);
+    assert_eq!(p.sources, saved.sources);
+    assert_eq!(p.album, saved.album);
+    assert_eq!(p.fades_of(&p.tracks[0]), (0.0, 0.0));
+    assert_eq!(saved.fades_of(&saved.tracks[0]), (saved.tracks[0].fade_in_ms, saved.tracks[0].fade_out_ms));
+    // the analysis stored under the old settings is stale now
+    assert!(!p.analysis_fresh(&p.tracks[0]) || p.tracks[0].analysis.is_none());
+    // switching both back on renders exactly what version 1 did
+    let mut back = p.clone();
+    back.fades.enabled = true;
+    back.chain.level.enabled = true;
+    let a = decode_file(&back.resolve(&dir, &back.sources[0].path)).unwrap();
+    let blk = render::render_play_block(&back, 1, &a, 0, 10 * 48000).unwrap();
+    assert_eq!(f32_sha256(&blk.out), golden("fixtures.json")["v1_project_block_10s_f32_sha256"].as_str().unwrap());
+    // and as captured, a track is the plain chain output: no gain, no fade,
+    // nothing different from the audio between tracks
+    let blk = render::render_play_block(&p, 1, &a, 0, 10 * 48000).unwrap();
+    let mut bare = p.clone();
+    bare.tracks.clear();
+    let plain = render::render_play_block(&bare, 1, &a, 0, 10 * 48000).unwrap();
+    assert_eq!(f32_sha256(&blk.out), f32_sha256(&plain.out));
 }
 
 #[test]
@@ -240,6 +284,14 @@ fn version_1_project_exports_under_the_new_root() {
     let sources: export::Sources = [(1u64, a)].into_iter().collect();
     let r = export::export(&mut p, &dir, &sources, &|_, _| {}, &AtomicBool::new(false)).unwrap();
     assert_eq!(r.album_dir, out.join("Music/Runout/Golden/Golden - Fixture"));
+    // every file was checked, the sums cover them, and the folder checks out
+    assert_eq!(r.checksums, r.album_dir.join("checksums.sha256"));
+    assert_eq!(r.verified.len(), r.files.len());
+    let v = runout_engine::verify::check_folder(&r.album_dir).unwrap();
+    assert!(v.iter().all(|x| x.ok), "{v:?}");
+    assert!(v.iter().filter(|x| x.note == "checksum matches").count() >= r.files.len() + 2);
+    let leftovers: Vec<_> = std::fs::read_dir(&r.album_dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with('.')).collect();
+    assert!(leftovers.is_empty(), "temporary files left behind");
     let _ = std::fs::remove_dir_all(&out);
 }
 

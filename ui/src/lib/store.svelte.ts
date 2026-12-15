@@ -1,7 +1,7 @@
 // Shared UI state (Svelte 5 runes).
-import { api, type AppInfo, type Chain, type ExportResult, type Family, type MediaInfo, type MediumPreset, type OverlayKind, type Preset, type Project, type ProjectView, type Tick, type Track } from './api';
+import { api, type AppInfo, type Chain, type CheckResult, type ExportResult, type Family, type MediaInfo, type MediumPreset, type OverlayKind, type Preset, type Project, type ProjectView, type Tick, type Track, type Upgrade } from './api';
 
-export type Dialog = null | 'export' | 'folder' | 'lookup' | 'batch' | 'help' | 'new' | 'report' | 'preset-save' | 'medium' | 'settings' | 'medium-save';
+export type Dialog = null | 'export' | 'folder' | 'lookup' | 'batch' | 'help' | 'new' | 'report' | 'preset-save' | 'medium' | 'settings' | 'medium-save' | 'upgrade' | 'check';
 
 export interface Selection { a: number; b: number; band: [number, number] | null }
 
@@ -31,9 +31,18 @@ export const ui = $state({
   dialog: null as Dialog,
   dialogData: null as any,
   lastExport: null as ExportResult | null,
+  /** What opening an older project changed, for the upgrade dialog. */
+  upgrade: null as Upgrade | null,
+  /** The last folder check. */
+  check: null as CheckResult | null,
+  /** The last status line, kept in the status bar after a job ends. */
+  status: 'Ready.',
   scope: 'all' as 'all' | 'track',
   captureCmd: null as null | 'record' | 'check' | 'stop',
-  theme: 'verdigris',
+  /** The theme picked: system, light, dark, verdigris, kawaii-light, kawaii-dark. */
+  theme: 'system',
+  /** What is on screen: system resolved to light or dark. */
+  shown: 'light',
   /** Bumped on every theme switch, so the pictures drawn in Rust redraw. */
   themeGen: 0,
   overlays: { speed: false, azimuth: false, dropouts: true, errors: true } as Record<OverlayKind, boolean>,
@@ -41,20 +50,36 @@ export const ui = $state({
 });
 
 export const THEMES: [string, string][] = [
-  ['verdigris', 'Verdigris'],
+  ['system', 'System'],
   ['light', 'Light'],
   ['dark', 'Dark'],
+  ['verdigris', 'Verdigris'],
   ['kawaii-light', 'Kawaii Light'],
   ['kawaii-dark', 'Kawaii Dark'],
 ];
 
-/** Restyle the window. The tile palette is switched in Rust by set_theme. */
-export function applyTheme(theme: string) {
-  if (!THEMES.some(([id]) => id === theme)) theme = 'verdigris';
-  ui.theme = theme;
-  document.documentElement.dataset.theme = theme;
-  ui.themeGen++;
+const darkQuery = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+/** System as light or dark, from the desktop. */
+function resolve(theme: string): string {
+  if (theme !== 'system') return theme;
+  return darkQuery?.matches ? 'dark' : 'light';
 }
+
+/** Restyle the window and tell Rust which palette the pictures use. */
+export function applyTheme(theme: string, tell = true) {
+  if (!THEMES.some(([id]) => id === theme)) theme = 'system';
+  ui.theme = theme;
+  ui.shown = resolve(theme);
+  document.documentElement.dataset.theme = ui.shown;
+  ui.themeGen++;
+  if (tell) api.setTheme(theme, ui.shown).then((s) => { if (ui.info) ui.info.settings = s; }).catch(() => {});
+}
+
+// System follows the desktop when it switches between light and dark.
+darkQuery?.addEventListener('change', () => {
+  if (ui.theme === 'system') applyTheme('system');
+});
 
 /** A token's value from the current theme. */
 export function token(name: string): string {
@@ -92,6 +117,7 @@ let toastId = 0;
 export function toast(text: string, err = false) {
   const id = ++toastId;
   ui.toasts.push({ id, text, err });
+  ui.status = text;
   setTimeout(() => { ui.toasts = ui.toasts.filter((t) => t.id !== id); }, err ? 7000 : 3500);
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Transport, A/B switch, Listen to removed, and meters.
+  // The listening strip, laid out like AUD_2_SBD's: Play, where you are,
+  // Loop, Original against Cleaned, "Hear only what is removed", and meters.
   import { api } from '../lib/api';
   import { ui, timelineEnd } from '../lib/store.svelte';
   import { time, db } from '../lib/format';
@@ -28,23 +29,18 @@
 </script>
 
 <div class="bar row">
-  <div class="panel row box">
-    <button class="play" class:on={ui.tick.playing} title="Play or pause (Space)" onclick={onPlay}>{ui.tick.playing ? 'Pause' : 'Play'}<span class="key">Space</span></button>
-    <span class="mono clock" title="Playhead / total length">{time(ui.tick.pos, true)} <span class="muted">/ {time(timelineEnd())}</span></span>
-    <button class:on={ui.loop} title="Loop the selection (L)" onclick={() => { ui.loop = !ui.loop; api.setLoop(ui.loop && ui.selection ? [ui.selection.a, ui.selection.b] : null); }}>Loop<span class="key">L</span></button>
+  <button class="play big" class:primary={!ui.tick.playing} title="Play or pause (Space)" onclick={onPlay}>{ui.tick.playing ? 'Pause' : 'Play'}</button>
+  <span class="mono clock" title="Playhead / total length">{time(ui.tick.pos, true)} / {time(timelineEnd())}</span>
+  <button class:on={ui.loop} title="Loop the selection (L)" onclick={() => { ui.loop = !ui.loop; api.setLoop(ui.loop && ui.selection ? [ui.selection.a, ui.selection.b] : null); }}>Loop</button>
+  <span class="grow"></span>
+  <div class="row seg" role="group" aria-label="Original or cleaned">
+    <button class="ab" class:on={ui.monitor === 1} title="The original at the same playhead position (A switches)" onclick={() => setMon(1)}>Original</button>
+    <button class="ab" class:on={ui.monitor !== 1} title="The cleaned result (A switches)" onclick={() => setMon(0)}>Cleaned</button>
   </div>
+  <label class="check" title="Plays only what the chain took out. Music in here means something is set too hard. (R)">
+    <input type="checkbox" checked={ui.monitor === 2} onchange={(e) => setMon((e.target as HTMLInputElement).checked ? 2 : 0)} />Hear only what is removed</label>
 
-  <div class="panel row box">
-    <span class="muted small">A/B</span>
-    <button class:on={ui.monitor === 1} title="A: the original at the same playhead position (A)" onclick={() => setMon(ui.monitor === 1 ? 0 : 1)}>Original</button>
-    <button class:on={ui.monitor === 0} title="B: the processed result (A toggles)" onclick={() => setMon(0)}>Processed</button>
-  </div>
-
-  <div class="panel row box">
-    <button class:on={ui.monitor === 2} title="Play only what the chain took out. If you hear music in it, a setting is too aggressive (R)" onclick={() => setMon(ui.monitor === 2 ? 0 : 2)}>Listen to removed<span class="key">R</span></button>
-  </div>
-
-  <div class="panel row box meters grow" title="Meters on what you hear. Before = original, after = processed.">
+  <div class="row meters" title="Meters on what you hear. Before = original, after = cleaned.">
     <div class="pk col">
       {#each [[ui.tick.peak[0], holdL], [ui.tick.peak[1], holdR]] as [v, h], i}
         <div class="meter" title={i === 0 ? 'Left peak' : 'Right peak'}>
@@ -58,8 +54,7 @@
       <span title="Momentary loudness (400 ms)">M {db(m.m, 1, 'LUFS')}</span>
       <span title="Short-term loudness (3 s)">S {db(m.s, 1, 'LUFS')}</span>
       <span title="Integrated loudness since you pressed play">I {db(m.i, 1, 'LUFS')}</span>
-      <span title="Loudness range since you pressed play">LRA {m.lra.toFixed(1)} LU</span>
-      <span class="muted" title="The same, measured on the original">before: I {db(m.pre_i, 1, 'LUFS')}, TP {db(m.pre_tp, 1, 'dBTP')}, LRA {m.pre_lra.toFixed(1)} LU</span>
+      <span class="muted" title="Integrated loudness and true peak of the original since you pressed play">before: I {db(m.pre_i, 1, 'LUFS')}, TP {db(m.pre_tp, 1, 'dBTP')}</span>
     </div>
   </div>
 </div>
@@ -68,16 +63,19 @@
 {/if}
 
 <style>
-  .bar { gap: 8px; padding: 6px 8px; }
-  .box { padding: 6px 8px; gap: 6px; }
-  .play { min-width: 92px; }
-  .clock { min-width: 120px; }
-  .meters { gap: 12px; }
-  .pk { gap: 3px; width: 160px; }
-  .meter { position: relative; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
+  .bar { gap: 10px; padding: 6px 10px; margin: 0 8px 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+  .play { min-width: 80px; }
+  .clock { min-width: 150px; }
+  .seg { gap: 0; }
+  .seg .ab { min-height: 36px; border-radius: 0; }
+  .seg .ab:first-child { border-radius: var(--radius-btn) 0 0 var(--radius-btn); }
+  .seg .ab:last-child { border-radius: 0 var(--radius-btn) var(--radius-btn) 0; border-left: none; }
+  .meters { gap: 10px; min-width: 340px; }
+  .pk { gap: 3px; width: 140px; }
+  .meter { position: relative; height: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
   .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); transition: width 50ms linear; }
   .fill.hot { background: var(--attention); }
   .hold { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); }
-  .vals { display: flex; gap: 12px; flex-wrap: wrap; }
-  .warn { position: absolute; bottom: 62px; left: 50%; transform: translateX(-50%); background: var(--raised); border: 1px solid var(--attention-dim); padding: 6px 12px; border-radius: var(--radius-btn); }
+  .vals { display: flex; gap: 10px; flex-wrap: wrap; max-width: 420px; }
+  .warn { position: absolute; bottom: 120px; left: 50%; transform: translateX(-50%); background: var(--raised); border: 1px solid var(--attention-dim); padding: 6px 12px; border-radius: var(--radius-btn); }
 </style>

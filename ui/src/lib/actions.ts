@@ -128,6 +128,27 @@ export function jumpTrack(dir: 1 | -1) {
   }
 }
 
+/** Cut the selected stretch out of the tracks it covers. Export takes it
+ * out with a short crossfade and playback jumps over it. */
+export function cutSelection() {
+  const s = ui.selection;
+  if (!s || s.band) return toast('Select a stretch on the waveform first, then Cut (Delete or K).');
+  run(() => api.addCut(s.a, s.b), `Cut ${(s.b - s.a).toFixed(2)} s. Remove it in the Split step to put it back.`);
+  ui.selection = null;
+  if (ui.loop) api.setLoop(null);
+}
+
+/** Read back every FLAC in a folder, and its checksum file. */
+export async function checkFolder() {
+  const dir = await open({ directory: true, defaultPath: ui.lastExport?.album_dir ?? ui.view?.export_dir });
+  if (!dir) return;
+  try {
+    await api.checkFolder(String(dir));
+  } catch (e) {
+    fail(e);
+  }
+}
+
 export function repairSelection() {
   const s = ui.selection;
   if (!s) return toast('Select a region on the waveform, or paint one on the spectrogram, then press Repair.');
@@ -179,22 +200,34 @@ export function onJob(job: string, ok: boolean, data: any, error: string | undef
   ui.job = null;
   if (!ok) {
     if (error !== 'cancelled') fail(error ?? 'failed');
+    else ui.status = 'Cancelled.';
     return;
   }
   switch (job) {
-    case 'open':
-      setView(data);
-      fit();
-      ui.step = data.project.sources.length ? (data.project.tracks.some((t: any) => t.analysis) ? 2 : 1) : 0;
+    case 'open': {
+      const { upgrade, ...view } = data;
+      // nothing from the last project carries over into this one
+      ui.selTrack = null;
+      ui.selection = null;
+      ui.scope = 'all';
+      ui.lastExport = null;
       ui.clicks = [];
-      toast(`Opened ${data.project.name}.`);
+      setView(view);
+      fit();
+      ui.step = view.project.sources.length ? (view.project.tracks.some((t: any) => t.analysis) ? 2 : 1) : 0;
+      if (upgrade && upgrade.from < upgrade.to) {
+        ui.upgrade = upgrade;
+        ui.dialog = 'upgrade';
+      }
+      toast(`Opened ${view.project.name}.`);
       break;
+    }
     case 'import':
     case 'folder':
       setView(data);
       fit();
       ui.step = 1;
-      toast(job === 'folder' ? 'Folder imported.' : 'Imported as one track per side. Split it in the Split step.');
+      toast(job === 'folder' ? 'Folder imported.' : 'Imported as one track per side. Put the track boundaries in by hand in the Split step.');
       break;
     case 'analyze':
       setView(data);
@@ -205,8 +238,16 @@ export function onJob(job: string, ok: boolean, data: any, error: string | undef
     case 'export':
       ui.lastExport = data;
       ui.dialog = 'report';
+      ui.status = `Exported and checked ${data.verified.length} file(s). Checksums in ${data.checksums}.`;
       api.projectGet().then(setView);
       break;
+    case 'check': {
+      ui.check = data;
+      ui.dialog = 'check';
+      const bad = (data.files as { ok: boolean }[]).filter((f) => !f.ok).length;
+      ui.status = bad ? `${bad} of ${data.files.length} check(s) failed in ${data.path}.` : `All ${data.files.length} check(s) passed in ${data.path}.`;
+      break;
+    }
     case 'batch': {
       const d = data as { done: string[]; failed: string[] };
       toast(`Batch: ${d.done.length} album(s) exported${d.failed.length ? `, ${d.failed.length} failed` : ''}.`, d.failed.length > 0);

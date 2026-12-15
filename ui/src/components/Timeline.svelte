@@ -2,7 +2,7 @@
   // The timeline: waveform and spectrogram pictures rendered in Rust, with the
   // click map, track regions, repairs, selection and playhead drawn on top.
   import { api } from '../lib/api';
-  import { ui, edit, fail, timelineEnd, fit, trackAt } from '../lib/store.svelte';
+  import { ui, edit, fail, timelineEnd, fit, trackAt, token, tokenAlpha } from '../lib/store.svelte';
   import { time, hz, rowFreq } from '../lib/format';
 
   let host: HTMLDivElement;
@@ -91,6 +91,7 @@
     const c = rulerCanvas;
     if (!c) return;
     const [t0, t1, w] = [ui.t0, ui.t1, W];
+    void ui.themeGen;
     const dpr = window.devicePixelRatio || 1;
     c.width = w * dpr;
     c.height = 24 * dpr;
@@ -100,8 +101,8 @@
     const steps = [0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
     const per = (t1 - t0) / (w / 90);
     const st = steps.find((s) => s >= per) ?? 600;
-    g.fillStyle = '#8fa39d';
-    g.strokeStyle = '#2a3d39';
+    g.fillStyle = token('--muted');
+    g.strokeStyle = token('--border');
     g.font = '10.5px ' + getComputedStyle(document.body).getPropertyValue('--mono');
     for (let t = Math.ceil(t0 / st) * st; t <= t1; t += st) {
       const px = ((t - t0) / (t1 - t0)) * w;
@@ -118,6 +119,8 @@
     const c = clickCanvas;
     if (!c) return;
     const [t0, t1, w, clicks] = [ui.t0, ui.t1, W, ui.clicks];
+    void ui.themeGen;
+    const hard = tokenAlpha('--attention', 0.95);
     const dpr = window.devicePixelRatio || 1;
     c.width = w * dpr;
     c.height = 14 * dpr;
@@ -127,9 +130,9 @@
     for (const [t, sz, crackle] of clicks) {
       if (t < t0 || t > t1) continue;
       const px = Math.round(((t - t0) / (t1 - t0)) * w) + 0.5;
-      // brighter = harder repair; copper only for repairs near full scale
+      // brighter = harder repair; the attention color only near full scale
       const k = Math.min(1, Math.max(0, (sz + 50) / 50));
-      g.strokeStyle = sz > -3 ? 'rgba(212,136,74,0.95)' : `rgba(95,184,165,${0.2 + k * 0.8})`;
+      g.strokeStyle = sz > -3 ? hard : tokenAlpha('--accent', 0.2 + k * 0.8);
       g.beginPath();
       g.moveTo(px, crackle ? 9 : 2);
       g.lineTo(px, 14);
@@ -301,6 +304,23 @@
     return out;
   });
 
+  // cuts on the timeline: what export takes out and playback skips
+  const cutSpans = $derived.by(() => {
+    const v = ui.view;
+    if (!v) return [];
+    const out: { key: string; a: number; b: number }[] = [];
+    for (const t of v.project.tracks) {
+      const l = v.layout.find((l) => l.source_id === t.source_id);
+      if (!l) continue;
+      t.joins.forEach((j, i) => {
+        const a = Math.max(j.start_s, t.start_s);
+        const b = Math.min(j.end_s, t.end_s);
+        if (b > a) out.push({ key: `${t.id}:${i}`, a: l.start + a / l.ratio, b: l.start + b / l.ratio });
+      });
+    }
+    return out;
+  });
+
   const yOfFreq = (f: number, h: number) => (1 - Math.log(f / 20) / Math.log(nyq / 20)) * h;
 </script>
 
@@ -355,6 +375,11 @@
             <div class="repair" style="left:{x(r.a)}px;width:{Math.max(2, x(r.b) - x(r.a))}px"></div>
           {/if}
         {/each}
+        {#each cutSpans as c (c.key)}
+          {#if c.b > ui.t0 && c.a < ui.t1}
+            <div class="cut" style="left:{x(c.a)}px;width:{Math.max(2, x(c.b) - x(c.a))}px" title="Cut: export takes this out, playback skips it"><span class="cutlab small">cut</span></div>
+          {/if}
+        {/each}
         {#if ui.selection && !ui.selection.band}
           <div class="sel" class:loop={ui.loop} style="left:{x(ui.selection.a)}px;width:{x(ui.selection.b) - x(ui.selection.a)}px">
             <span class="mono small sellab">{time(ui.selection.b - ui.selection.a, true)}</span>
@@ -381,18 +406,20 @@
   .over { position: absolute; inset: 0; pointer-events: none; }
   .side { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
   .sidelab { position: absolute; bottom: 2px; left: 4px; color: var(--muted); }
-  .trk { position: absolute; top: 0; height: 18px; background: rgba(95, 184, 165, 0.07); border-bottom: 1px solid var(--verdigris-dim); overflow: hidden; }
-  .trk.sel { background: rgba(95, 184, 165, 0.18); }
+  .trk { position: absolute; top: 0; height: 18px; background: var(--accent-faint); border-bottom: 1px solid var(--accent-dim); overflow: hidden; }
+  .trk.sel { background: var(--accent-strong); }
   .trklab { padding: 1px 5px; color: var(--text); white-space: nowrap; }
-  .edge { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(95, 184, 165, 0.35); }
-  .edge.hot { background: var(--verdigris); width: 2px; margin-left: -1px; }
-  .playhead { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--verdigris); box-shadow: 0 0 0 0.5px rgba(95,184,165,.4); }
-  .sel { position: absolute; top: 0; bottom: 0; background: rgba(230, 236, 233, 0.08); border-left: 1px solid var(--muted); border-right: 1px solid var(--muted); }
-  .sel.loop { background: rgba(95, 184, 165, 0.12); border-color: var(--verdigris); }
-  .sel.band { border: 1px solid var(--text); bottom: auto; }
+  .edge { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--marker); opacity: 0.55; }
+  .edge.hot { width: 2px; margin-left: -1px; opacity: 1; }
+  .playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--playhead); }
+  .sel { position: absolute; top: 0; bottom: 0; background: var(--select); border-left: 1px solid var(--select-line); border-right: 1px solid var(--select-line); }
+  .sel.loop { background: var(--accent-soft); border-color: var(--accent); }
+  .sel.band { border: 1px solid var(--select-line); bottom: auto; }
   .sellab, .bandlab { position: absolute; top: 20px; left: 4px; color: var(--text); white-space: nowrap; }
   .bandlab { top: 2px; }
-  .repair { position: absolute; top: 18px; bottom: 0; background: rgba(95, 184, 165, 0.14); border: 1px dashed var(--verdigris-dim); }
+  .cut { position: absolute; top: 18px; bottom: 0; background: repeating-linear-gradient(135deg, var(--cut) 0 6px, transparent 6px 12px); border-left: 1px solid var(--cut-line); border-right: 1px solid var(--cut-line); }
+  .cutlab { position: absolute; top: 2px; left: 3px; color: var(--cut-line); font-weight: 600; }
+  .repair { position: absolute; top: 18px; bottom: 0; background: var(--accent-tint); border: 1px dashed var(--accent-dim); }
   .repair.band { bottom: auto; }
   .spec .repair { pointer-events: none; }
   .empty { position: absolute; inset: 60px 0 0 0; display: grid; place-items: center; pointer-events: none; }

@@ -1,0 +1,46 @@
+# Pushes to main and pull requests: tests only. Nothing is built into an
+# AppImage or released here; see build.yml.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    # same image as the AppImage build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev librsvg2-dev patchelf libayatana-appindicator3-dev file
+
+      - name: Install the latest stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install the current Node LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Engine tests (DSP, vinyl goldens, media checks, export verification)
+        run: cargo test --release -p runout-engine
+
+      - name: Install npm packages
+        run: npm install
+
+      - name: UI type check
+        run: npm run check
+
+      - name: Build the UI
+        run: npm run build
+
+      - name: App tests (the playback scheduler, the IEC958 status parser)
+        run: cargo test --release -p runout-app
+
+      - name: Smoke test (vinyl, tape and digital chains on generated signals)
+        run: cargo run --release -p runout -- --self-test

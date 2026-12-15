@@ -122,7 +122,7 @@ impl App {
     }
 
     pub fn push_ctx(&self, inner: &Inner) {
-        let ctx = RenderCtx { project: inner.project.clone(), audio: inner.audio.clone(), layout: inner.project.layout(), gen: inner.gen };
+        let ctx = RenderCtx { project: inner.project.clone(), audio: inner.audio.clone(), layout: inner.project.layout(), skips: runout_engine::cuts::skips(&inner.project), gen: inner.gen };
         self.player.send(Cmd::Update(Arc::new(ctx)));
     }
 

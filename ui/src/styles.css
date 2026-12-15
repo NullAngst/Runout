@@ -1,7 +1,15 @@
 /* Runout themes. Every color is a semantic token; a theme only sets tokens
-   (colors, corner radius, fonts), never layout. Verdigris is the Hot Off The
-   PRSS palette Runout always had: deep-sea greens for surfaces, verdigris for
-   the active thing, copper only for what needs attention. It is the default. */
+   (colors, corner radius, fonts), never layout.
+
+   Light and Dark are AUD_2_SBD's: neutral greys with a blue highlight, the
+   same window, view and button colors and the same timeline colors (blue
+   waveform, red playhead, amber selection and markers). System, the
+   default, picks one of the two from the desktop. Verdigris is the palette
+   Runout had before, kept as it was; the Kawaii pair are still here too.
+
+   --bg is the view color (timeline, lists, inputs, cards), --surface the
+   window color (panels), --raised the button color, --window what sits
+   behind everything. */
 
 @font-face {
   font-family: "Nunito";
@@ -49,72 +57,97 @@
   --text-wash: rgba(230, 236, 233, 0.08);
   --drop: rgba(0, 0, 0, 0.4);
   --modal-drop: rgba(0, 0, 0, 0.5);
+  --window: #0e1917;
+  --playhead: #5fb8a5;
+  --select: rgba(230, 236, 233, 0.08);
+  --select-line: #8fa39d;
+  --marker: #d4884a;
+  --cut: rgba(212, 136, 74, 0.16);
+  --cut-line: #d4884a;
   color-scheme: dark;
 }
 
 :root[data-theme="light"] {
-  --bg: #f6f7f8;
-  --surface: #ffffff;
-  --raised: #eef0f2;
-  --border: #d4d8dd;
-  --text: #1b1f24;
-  --muted: #5b6470;
-  --accent: #2563d0;
+  --heading: var(--sans);
+  --body: var(--sans);
+  --window: #f3f4f6;
+  --bg: #ffffff;
+  --surface: #f3f4f6;
+  --raised: #e7e9ed;
+  --border: #c9ced6;
+  --text: #1d1f22;
+  --muted: #5b6270;
+  --accent: #2a62c9;
   --accent-dim: #b9cdf3;
   --on-accent: #ffffff;
-  --attention: #b2410f;
+  --attention: #b3261e;
   --on-attention: #ffffff;
-  --attention-dim: #f3d3c2;
-  --wave-raw: #a9b1bb;
-  --wave-mid: #d4d8dd;
-  --radius: 8px;
-  --radius-btn: 6px;
-  --shade: rgba(27, 31, 36, 0.35);
-  --on-accent-soft: rgba(255, 255, 255, 0.7);
-  --grid-line: rgba(212, 216, 221, 0.7);
-  --accent-faint: rgba(37, 99, 208, 0.07);
-  --accent-wash: rgba(37, 99, 208, 0.08);
-  --accent-soft: rgba(37, 99, 208, 0.12);
-  --accent-tint: rgba(37, 99, 208, 0.14);
-  --accent-strong: rgba(37, 99, 208, 0.18);
-  --accent-line: rgba(37, 99, 208, 0.35);
-  --accent-glow: rgba(37, 99, 208, 0.4);
-  --text-wash: rgba(27, 31, 36, 0.08);
-  --drop: rgba(27, 31, 36, 0.18);
-  --modal-drop: rgba(27, 31, 36, 0.25);
+  --attention-dim: #f1c9c4;
+  --wave-raw: #9aa0a8;
+  --wave-mid: #e2e5ea;
+  --radius: 4px;
+  --radius-btn: 3px;
+  --shade: rgba(29, 31, 34, 0.35);
+  --on-accent-soft: rgba(255, 255, 255, 0.72);
+  --grid-line: #e2e5ea;
+  --accent-faint: rgba(42, 98, 201, 0.07);
+  --accent-wash: rgba(42, 98, 201, 0.09);
+  --accent-soft: rgba(42, 98, 201, 0.12);
+  --accent-tint: rgba(42, 98, 201, 0.15);
+  --accent-strong: rgba(42, 98, 201, 0.2);
+  --accent-line: rgba(42, 98, 201, 0.4);
+  --accent-glow: rgba(42, 98, 201, 0.4);
+  --text-wash: rgba(29, 31, 34, 0.07);
+  --drop: rgba(29, 31, 34, 0.18);
+  --modal-drop: rgba(29, 31, 34, 0.25);
+  --playhead: #d9412f;
+  --select: rgba(240, 170, 20, 0.24);
+  --select-line: #c98a00;
+  --marker: #c98a00;
+  --cut: rgba(214, 40, 40, 0.13);
+  --cut-line: #d62828;
   color-scheme: light;
 }
 
 :root[data-theme="dark"] {
-  --bg: #15181c;
-  --surface: #1c2026;
-  --raised: #242a31;
-  --border: #333a43;
-  --text: #e6e9ed;
-  --muted: #9aa3ae;
-  --accent: #5b9cff;
-  --accent-dim: #24406b;
-  --on-accent: #0b1220;
-  --attention: #ff9a52;
-  --on-attention: #1a0e05;
-  --attention-dim: #5a3418;
-  --wave-raw: #4b535e;
-  --wave-mid: #333a43;
-  --radius: 8px;
-  --radius-btn: 6px;
-  --shade: rgba(5, 7, 9, 0.66);
-  --on-accent-soft: rgba(11, 18, 32, 0.6);
-  --grid-line: rgba(51, 58, 67, 0.5);
-  --accent-faint: rgba(91, 156, 255, 0.07);
-  --accent-wash: rgba(91, 156, 255, 0.08);
-  --accent-soft: rgba(91, 156, 255, 0.12);
-  --accent-tint: rgba(91, 156, 255, 0.14);
-  --accent-strong: rgba(91, 156, 255, 0.18);
-  --accent-line: rgba(91, 156, 255, 0.35);
-  --accent-glow: rgba(91, 156, 255, 0.4);
-  --text-wash: rgba(230, 233, 237, 0.08);
-  --drop: rgba(0, 0, 0, 0.4);
-  --modal-drop: rgba(0, 0, 0, 0.5);
+  --heading: var(--sans);
+  --body: var(--sans);
+  --window: #1f2226;
+  --bg: #16181b;
+  --surface: #1f2226;
+  --raised: #2b2f35;
+  --border: #3a3f46;
+  --text: #e6e6e6;
+  --muted: #9aa0a8;
+  --accent: #6fa8ff;
+  --accent-dim: #2d4a78;
+  --on-accent: #0d1626;
+  --attention: #ff6b5b;
+  --on-attention: #1a0705;
+  --attention-dim: #6b2a24;
+  --wave-raw: #8a8f98;
+  --wave-mid: #2c3036;
+  --radius: 4px;
+  --radius-btn: 3px;
+  --shade: rgba(5, 6, 8, 0.62);
+  --on-accent-soft: rgba(13, 22, 38, 0.62);
+  --grid-line: #2c3036;
+  --accent-faint: rgba(111, 168, 255, 0.07);
+  --accent-wash: rgba(111, 168, 255, 0.09);
+  --accent-soft: rgba(111, 168, 255, 0.12);
+  --accent-tint: rgba(111, 168, 255, 0.15);
+  --accent-strong: rgba(111, 168, 255, 0.2);
+  --accent-line: rgba(111, 168, 255, 0.4);
+  --accent-glow: rgba(111, 168, 255, 0.4);
+  --text-wash: rgba(230, 230, 230, 0.07);
+  --drop: rgba(0, 0, 0, 0.45);
+  --modal-drop: rgba(0, 0, 0, 0.55);
+  --playhead: #ff6b5b;
+  --select: rgba(255, 200, 60, 0.235);
+  --select-line: #f2c14e;
+  --marker: #f2c14e;
+  --cut: rgba(255, 77, 77, 0.14);
+  --cut-line: #ff4d4d;
   color-scheme: dark;
 }
 
@@ -150,6 +183,13 @@
   --text-wash: rgba(74, 47, 69, 0.08);
   --drop: rgba(74, 47, 69, 0.18);
   --modal-drop: rgba(74, 47, 69, 0.25);
+  --window: #fff5fa;
+  --playhead: #b8367a;
+  --select: rgba(184, 54, 122, 0.12);
+  --select-line: #b8367a;
+  --marker: #b03e22;
+  --cut: rgba(176, 62, 34, 0.13);
+  --cut-line: #b03e22;
   color-scheme: light;
 }
 
@@ -185,11 +225,18 @@
   --text-wash: rgba(246, 233, 245, 0.08);
   --drop: rgba(0, 0, 0, 0.4);
   --modal-drop: rgba(0, 0, 0, 0.5);
+  --window: #1f1a2e;
+  --playhead: #ff8cc6;
+  --select: rgba(255, 210, 122, 0.16);
+  --select-line: #ffd27a;
+  --marker: #ffd27a;
+  --cut: rgba(255, 210, 122, 0.13);
+  --cut-line: #ffd27a;
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.45 var(--body); }
+html, body { margin: 0; height: 100%; background: var(--window); color: var(--text); font: 13px/1.45 var(--body); }
 body { overflow: hidden; user-select: none; -webkit-user-select: none; }
 #app { height: 100%; }
 
@@ -209,40 +256,46 @@ h3 { font-size: 14px; }
 .sep { height: 1px; background: var(--border); margin: 6px 0; }
 .selectable { user-select: text; -webkit-user-select: text; }
 
+/* Buttons sit like Qt Fusion's: a little gradient, a solid border, a clear
+   pressed state, and the default (primary) button in the highlight color. */
 button {
-  font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--border);
-  border-radius: var(--radius-btn); padding: 5px 10px; cursor: pointer; white-space: nowrap;
+  font: inherit; color: var(--text); background: linear-gradient(var(--raised), var(--raised)) padding-box;
+  border: 1px solid var(--border); border-radius: var(--radius-btn); padding: 5px 12px; min-height: 30px;
+  cursor: pointer; white-space: nowrap; box-shadow: inset 0 1px 0 var(--text-wash);
 }
-button:hover:not(:disabled) { border-color: var(--accent-dim); }
+button:hover:not(:disabled) { border-color: var(--accent-line); }
+button:active:not(:disabled) { background: var(--bg); box-shadow: none; }
+button:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
 button:disabled { opacity: 0.45; cursor: default; }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
 button.primary:hover:not(:disabled) { filter: brightness(1.08); }
-button.on { border-color: var(--accent); color: var(--accent); }
+button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-wash); }
 button.danger { border-color: var(--attention-dim); color: var(--attention); }
-button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 3px 6px; }
+button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 3px 6px; min-height: 0; box-shadow: none; }
 button.ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border); }
 button .key { color: var(--muted); font-size: 10.5px; margin-left: 6px; font-family: var(--mono); }
 button.primary .key { color: var(--on-accent-soft); }
+.big { min-height: 40px; min-width: 80px; font-weight: 600; }
 
 input[type=text], input[type=number], select, textarea {
   font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border);
-  border-radius: var(--radius-btn); padding: 5px 8px; outline: none; user-select: text; -webkit-user-select: text;
+  border-radius: var(--radius-btn); padding: 5px 8px; outline: none; user-select: text; -webkit-user-select: text; min-height: 30px;
 }
 input[type=text]:focus, input[type=number]:focus, select:focus, textarea:focus { border-color: var(--accent); }
 input[type=number] { width: 80px; }
 input[type=range] { accent-color: var(--accent); width: 100%; }
-input[type=checkbox] { accent-color: var(--accent); }
+input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 label { color: var(--muted); }
+label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--text); cursor: pointer; }
 
-.switch { position: relative; width: 30px; height: 17px; border-radius: 9px; background: var(--border); border: none; padding: 0; flex: none; }
+.switch { position: relative; width: 30px; height: 17px; min-height: 0; border-radius: 9px; background: var(--border); border: none; padding: 0; flex: none; box-shadow: none; }
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--muted); transition: left .12s; }
 .switch.on { background: var(--accent-dim); }
 .switch.on::after { left: 15px; background: var(--accent); }
 
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .card { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 9px 10px; }
-.card.off { opacity: 0.6; }
-.card.off .controls { display: none; }
+.card.off .controls { opacity: 0.55; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--border); flex: none; }
 .dot.ok { background: var(--accent); }
@@ -255,7 +308,7 @@ label { color: var(--muted); }
 .scroll::-webkit-scrollbar-track { background: transparent; }
 
 .modal-back { position: fixed; inset: 0; background: var(--shade); display: grid; place-items: center; z-index: 50; }
-.modal { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; width: min(760px, 92vw); max-height: 86vh; display: flex; flex-direction: column; box-shadow: 0 20px 60px var(--modal-drop); }
+.modal { background: var(--surface); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); width: min(760px, 92vw); max-height: 86vh; display: flex; flex-direction: column; box-shadow: 0 20px 60px var(--modal-drop); }
 .modal header { padding: 14px 18px 10px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
 .modal .body { padding: 14px 18px; overflow: auto; }
 .modal footer { padding: 10px 18px 14px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
@@ -269,6 +322,6 @@ table.grid td.num, table.grid th.num { text-align: right; font-variant-numeric: 
 .tag.attention { border-color: var(--attention-dim); color: var(--attention); }
 .tag.accent { border-color: var(--accent-dim); color: var(--accent); }
 
-.toasts { position: fixed; right: 16px; bottom: 74px; display: flex; flex-direction: column; gap: 8px; z-index: 60; }
-.toast { background: var(--raised); border: 1px solid var(--border); border-left: 3px solid var(--accent); padding: 8px 12px; border-radius: var(--radius-btn); max-width: 420px; }
+.toasts { position: fixed; right: 16px; bottom: 120px; display: flex; flex-direction: column; gap: 8px; z-index: 60; }
+.toast { background: var(--raised); border: 1px solid var(--border); border-left: 3px solid var(--accent); padding: 8px 12px; border-radius: var(--radius-btn); max-width: 420px; box-shadow: 0 6px 18px var(--drop); }
 .toast.err { border-left-color: var(--attention); }

@@ -50,6 +50,7 @@ pub fn auto_new_source(p: &mut Project, id: u64, a: &SourceAudio) {
 
 pub fn new_track(p: &mut Project, source_id: u64, start_s: f64, end_s: f64) -> u64 {
     let id = p.new_id();
+    let (fade_in_ms, fade_out_ms) = (p.fades.in_ms, p.fades.out_ms);
     p.tracks.push(Track {
         id,
         source_id,
@@ -58,8 +59,8 @@ pub fn new_track(p: &mut Project, source_id: u64, start_s: f64, end_s: f64) -> u
         title: String::new(),
         number: None,
         disc: None,
-        fade_in_ms: 50.0,
-        fade_out_ms: 500.0,
+        fade_in_ms,
+        fade_out_ms,
         chain: None,
         cleaned: false,
         file_name: None,
@@ -152,7 +153,8 @@ pub fn fill_album_from_tags(p: &mut Project) {
 
 /// Replace a source's tracks with an automatic split, using the project's
 /// split strategy (silence for vinyl, the hiss floor for tape, program changes
-/// for 8-track, fixed chapters for long recordings).
+/// for 8-track, fixed chapters for long recordings). The app never does
+/// this; only `runout process --split` asks for it.
 pub fn split_source(p: &mut Project, source_id: u64, a: &SourceAudio) {
     use crate::project::SplitMode;
     let settings = p.split.clone();
@@ -194,6 +196,10 @@ pub fn mark_boundary(p: &mut Project, source_id: u64, at_s: f64) -> Option<u64> 
     }
     p.tracks[idx].end_s = at_s;
     p.tracks[idx].analysis = None;
+    // each cut goes with the track it sits in; one across the new boundary
+    // is split in two
+    let (before, after) = crate::cuts::split_joins(&old.joins, at_s);
+    p.tracks[idx].joins = before;
     let id = p.new_id();
     let mut t = old.clone();
     t.id = id;
@@ -201,6 +207,7 @@ pub fn mark_boundary(p: &mut Project, source_id: u64, at_s: f64) -> Option<u64> 
     t.title = String::new();
     t.analysis = None;
     t.file_name = None;
+    t.joins = after;
     p.tracks.push(t);
     renumber(p);
     Some(id)
@@ -219,14 +226,15 @@ pub fn merge_with_next(p: &mut Project, track_id: u64) -> bool {
     if let Some(t) = p.tracks.iter_mut().find(|t| t.id == track_id) {
         t.end_s = b.end_s;
         t.analysis = None;
+        t.joins.extend(b.joins.iter().cloned());
     }
     p.tracks.retain(|t| t.id != next);
     renumber(p);
     true
 }
 
-/// One track over a whole source (a new capture or import: nothing splits
-/// until a split button is pressed).
+/// One track over a whole source. A new capture or import never splits by
+/// itself: boundaries go in by hand.
 pub fn whole_source_track(p: &mut Project, source_id: u64, a: &SourceAudio) -> u64 {
     let id = new_track(p, source_id, 0.0, a.frames as f64 / a.rate as f64);
     renumber(p);

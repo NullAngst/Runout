@@ -49,7 +49,7 @@
 <div class="welcome">
   <div class="inner col">
     <h1>Runout</h1>
-    <p class="muted">Records, tapes and digital sources from raw capture to clean, level-matched, tagged files.</p>
+    <p class="muted">Records, tapes and digital sources from raw capture to clean, tagged, checked files.</p>
 
     {#if rec && (rec.project || rec.capture)}
       <div class="card col rec">
@@ -72,9 +72,10 @@
       <button class="primary" onclick={create} disabled={!name.trim()}>Create<span class="key">Enter</span></button>
     </div>
 
-    <div class="row">
-      <button onclick={openProject}>Open project...<span class="key">Ctrl+O</span></button>
-      <span class="muted small">A project is a <span class="mono">.runout</span> folder holding the captures and settings.</span>
+    <div class="card col">
+      <h2>Open project</h2>
+      <p class="muted small">A project is a <span class="mono">.runout</span> folder holding the captures and settings. Projects from older versions of Runout open too, with every setting they had; they play as captured from now on, and the dialog that comes up says what changed.</p>
+      <div class="row"><button class="big" onclick={openProject}>Open project...<span class="key">Ctrl+O</span></button></div>
     </div>
 
     {#if ui.info?.recent.length}
@@ -89,7 +90,7 @@
 <style>
   .welcome { height: 100%; display: grid; place-items: center; overflow: auto; }
   .inner { width: min(760px, 92vw); gap: 14px; padding: 30px 0; }
-  h1 { font-size: 34px; color: var(--accent); }
+  h1 { font-size: 30px; }
   .recent { text-align: left; justify-content: flex-start; }
   .rec { border-color: var(--attention-dim); }
 </style>

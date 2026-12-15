@@ -18,6 +18,8 @@ pub struct RenderCtx {
     pub project: Project,
     pub audio: HashMap<u64, Arc<SourceAudio>>,
     pub layout: Vec<Placement>,
+    /// Cuts on the timeline, global seconds, sorted: playback jumps over them.
+    pub skips: Vec<(f64, f64)>,
     pub gen: u64,
 }
 
@@ -346,10 +348,16 @@ impl Feeder {
                     g = a;
                 }
             }
+            // inside a cut: carry on from its end
+            if let Some(&(_, b)) = ctx.skips.iter().find(|(a, b)| g >= *a - 1e-9 && g < *b) {
+                g = b;
+            }
             if g >= self.timeline_end - 1e-6 {
                 self.ended = true;
                 break;
             }
+            // the next cut ahead, so a block stops where it starts
+            let next_cut = ctx.skips.iter().find(|(a, _)| *a > g + 1e-9).map(|(a, _)| *a);
             match self.layout_at(g).map(|(i, p)| (i, p.clone())) {
                 Some((seg, p)) => {
                     let rate = p.rate;
@@ -358,6 +366,10 @@ impl Feeder {
                     let want = if self.first { rate as usize / 4 } else { rate as usize };
                     self.first = false;
                     let mut len = want.min((seg_frames - start).max(0) as usize);
+                    if let Some(c) = next_cut {
+                        let to_cut = ((c - g) * rate as f64).round().max(1.0) as usize;
+                        len = len.min(to_cut);
+                    }
                     if len == 0 {
                         self.next_global = p.start + p.duration + 1e-6;
                         continue;
@@ -713,6 +725,7 @@ mod tests {
             project: Project::default(),
             audio: HashMap::new(),
             layout: vec![Placement { source_id: 1, start: 0.0, duration: 600.0, ratio: 1.0, rate: 48000 }],
+            skips: Vec::new(),
             gen: 1,
         })));
         f
@@ -758,6 +771,27 @@ mod tests {
         f.schedule();
         let g = globals(&f);
         assert!(g.windows(2).all(|w| w[1] > w[0]), "should not wrap yet: {g:?}");
+    }
+
+    #[test]
+    fn playback_jumps_over_cuts() {
+        let mut f = feeder();
+        let ctx = RenderCtx { project: Project::default(), audio: HashMap::new(), layout: f.ctx.as_ref().unwrap().layout.clone(), skips: vec![(10.5, 12.0)], gen: 2 };
+        f.handle(Cmd::Update(Arc::new(ctx)));
+        f.restart(9.0);
+        f.schedule();
+        let mut spans = Vec::new();
+        for it in &f.queue {
+            if let Item::Block { key, global, rate } = it {
+                spans.push((*global, *global + key.len as f64 / *rate as f64));
+            }
+        }
+        assert!(spans.iter().all(|(a, b)| *b <= 10.5 + 1e-6 || *a >= 12.0 - 1e-6), "a block plays inside the cut: {spans:?}");
+        assert!(spans.iter().any(|(a, _)| (*a - 12.0).abs() < 1e-6), "never picked up after the cut: {spans:?}");
+        // a seek into a cut starts after it
+        f.restart(11.0);
+        f.schedule();
+        assert!(globals(&f)[0] >= 12.0 - 1e-6);
     }
 
     #[test]
