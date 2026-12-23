@@ -49,7 +49,7 @@ Every stage has an Auto button where one makes sense. Any track can get its own 
 | Mixtape | Compilations, radio rips, mixes | `Mixtapes/{title}/{track:02}. {artist} - {title}.flac` |
 | Recording | Dictation, family tapes, airchecks, lectures | `Recordings/{date} {title}/{part:02}. {title}.flac` |
 
-Vinyl is 16-bit with TPDF dither by default, tape is 24-bit, digital keeps the source's word length. The untouched raw capture of each side goes in `Raw/` as WAV. Cover art is embedded and saved as `cover.jpg`. Files get a `MEDIA` tag (Vinyl, Cassette, Reel-to-reel, DAT and so on) and, where they say something, `RUNOUT_MEDIUM`, `RUNOUT_SPEED`, `RUNOUT_NR` and `RUNOUT_DECK`. An info file, `Runout report.txt`, goes with them, laid out like this:
+Vinyl is 16-bit with TPDF dither by default, tape is 24-bit, digital keeps the source's word length. The untouched raw capture of each side goes in `Raw/` as WAV. Two tracks that would get the same file name both get written, the second with the disc or a number added, and an export never writes over the files it reads from. Cover art is embedded and saved as `cover.jpg`. Files get a `MEDIA` tag (Vinyl, Cassette, Reel-to-reel, DAT and so on) and, where they say something, `RUNOUT_MEDIUM`, `RUNOUT_SPEED`, `RUNOUT_NR` and `RUNOUT_DECK`. An info file, `Runout report.txt`, goes with them, laid out like this:
 
 ```
 ======================================================================
@@ -149,8 +149,8 @@ That's it. It bundles WebKitGTK, so it's big, roughly 80 to 120 MB. It runs on a
 
 1. Create a project. Pick the medium (the last one you used is already picked), then the condition and the deck if you have one. The project is a `Name.runout/` folder under `~/Music/Runout/Projects/`, holding `project.json` and the captures.
 
-   DO NOT MOVE OR RENAME ANYTHING INSIDE THE `.runout` FOLDER BY HAND. The project points at `captures/Side A.wav` and friends by path; break that and the project opens with no audio. Moving the whole `.runout` folder is fine.
-2. **Capture/Import.** Pick your input. My AT-LP120XUSB shows up as a USB Audio device and my Onkyo cassette deck goes into a line input over RCA; the app remembers the device per capture path. It depends on your setup. Press **Capture level check** (C), play the loudest part for 20 seconds, and read the headroom. Then **Record Side A** (Ctrl+R), flip, record Side B. The record button follows the medium's naming: Side A/B, Program 1 to 4, Reel 1, Tape.
+   DO NOT MOVE OR RENAME ANYTHING INSIDE THE `.runout` FOLDER BY HAND. The project points at `captures/Side A.wav` and friends by path; break that and those sides open with no audio, with a message naming them. Put the files back and open the project again. Moving the whole `.runout` folder is fine.
+2. **Capture/Import.** Pick your input. My AT-LP120XUSB shows up as a USB Audio device and my Onkyo cassette deck goes into a line input over RCA; the app remembers the device per capture path. It depends on your setup. If the picked input is unplugged, recording refuses to start instead of taking whatever input is left. Press **Capture level check** (C), play the loudest part for 20 seconds, and read the headroom. Then **Record Side A** (Ctrl+R), flip, record Side B. The record button follows the medium's naming: Side A/B, Program 1 to 4, Reel 1, Tape. Shift+Space stops a recording from any step.
 3. **Split.** Each side arrives as one track. Press M where a song ends while listening. **Look up tracklist** (Ctrl+L) if MusicBrainz knows the release. Select anything you want gone and press Delete to cut it.
 4. **Clean.** Press **Analyze** (Ctrl+Enter). That fills the click and dropout maps, measures the wow and azimuth curves when those stages are on, and fills the loudness numbers. Listen, flip A/B (A), and check Listen to removed (R). Use `[` and `]` to hop between events.
 5. **Level.** Off unless you switch it on. Analyze again if you changed settings.
@@ -182,7 +182,7 @@ runout --self-test
 # one folder of old rips, worn record settings
 runout process --preset worn-70s ~/Music/Old/Album/
 
-# a folder of album folders, one export each
+# a folder of album folders, one export each; albums without tags are named after their folder
 runout process --batch --preset light-wear ~/Music/Old/
 
 # already cleaned rips: no restoration, no leveling, new tags only, audio bit for bit
@@ -273,7 +273,7 @@ NEVER REGENERATE THE GOLDENS. If a vinyl golden fails, the code is wrong, not th
 
 Nothing builds or releases on a push or a tag push. Pushes to main and pull requests only run the checks in `.github/workflows/checks.yml` (engine tests, the UI type check, app tests and the self-test).
 
-1. Add an entry for the release at the top of `changes.md`, since the build uses the newest entry as the release notes.
+1. Add an entry for the release at the top of `CHANGELOG.md`, since the build uses the newest entry as the release notes.
 2. Bump the version in `package.json`, `app/tauri.conf.json` and the three `Cargo.toml` files (engine, app, cli).
 3. On GitHub, go to Releases and press Draft a new release.
 4. Under Choose a tag, type a new tag like `V1.2.0` and pick Create new tag on publish.
@@ -281,7 +281,7 @@ Nothing builds or releases on a push or a tag push. Pushes to main and pull requ
 6. Go to Actions and click the Build AppImage workflow.
 7. Press Run workflow, pick the tag you just made under "Use workflow from", and run it.
 
-The workflow in `.github/workflows/build.yml` stops with a clear message if it was run on a branch instead of a tag, or if no release exists for that tag yet. Otherwise it installs the build packages, runs the engine tests, builds the AppImage, runs the app tests and `runout --self-test`, attaches the AppImage to that release with `gh release upload --clobber` (so running it again on the same tag replaces the file), and sets the release notes from the newest entry in `changes.md`.
+The workflow in `.github/workflows/build.yml` stops with a clear message if it was run on a branch instead of a tag, or if no release exists for that tag yet. Otherwise it installs the build packages, runs the engine tests, builds the AppImage, runs the app tests and `runout --self-test`, attaches the AppImage to that release with `gh release upload --clobber` (so running it again on the same tag replaces the file), and sets the release notes from the newest entry in `CHANGELOG.md`.
 
 It builds on `ubuntu-22.04`, the oldest runner GitHub still offers, since the AppImage only runs where glibc is at least as new as the build machine's. That runner is in deprecated support until 17 April 2027. After that, change `runs-on` to `ubuntu-24.04`.
 
@@ -297,6 +297,7 @@ Nothing is pinned. There is no `Cargo.lock` or `package-lock.json` in the repo, 
 - **Cuts in preview** jump straight over the cut; export crossfades across it, so the export is the smoother of the two.
 - **Very loud 24-bit blocks** that FLAC's predictors cannot shrink are stored as plain PCM inside the FLAC. The report says how many frames that was. The file is still a normal, valid FLAC.
 - **Cleaned imports and digital captures pass through bit for bit**: no DC filter, no fades, no dither. Turning any stage on for that file brings the full path back.
+- **Sample rates above 96 kHz** export as FLAC at that rate, and the `flac` tool reads them back fine. Some players do not go that high; set the export rate to 96 or 48 kHz for those.
 - **Dropouts longer than the repair limit** (300 ms by default) are flagged, not repaired. Short ones are rebuilt; longer ones get their level back but not their lost treble.
 - **Print-through** has no automatic stage. Select the echo and use a manual repair.
 - **Album mode loudness** is the duration-weighted energy mean of the tracks' integrated loudness, which stays within a fraction of a LU of a gated whole-album measurement and can be recomputed from stored numbers.
@@ -316,7 +317,7 @@ ui/       the Svelte front end and its themes
 tests/    short reference clips: synthetic clicks and hum on a sine sweep
 ```
 
-`changes.md` lists every release; `maintenance.md` is the check to run every couple of months.
+`CHANGELOG.md` lists every release; `maintenance.md` is the check to run every couple of months.
 
 Regenerate the reference clips with `runout gen-test-clips tests`. It also writes `tape_clip.wav`, the 96 kHz tape signal the self-test builds in memory (wow, azimuth error, B-type encoding, dropouts), for listening to or trying the tape stages by hand.
 
