@@ -1,8 +1,8 @@
 <script lang="ts">
   // The timeline: waveform and spectrogram pictures rendered in Rust, with the
   // click map, track regions, repairs, selection and playhead drawn on top.
-  import { api } from '../lib/api';
-  import { ui, edit, fail, timelineEnd, fit, trackAt, token, tokenAlpha } from '../lib/store.svelte';
+  import { api, type OverlayKind } from '../lib/api';
+  import { ui, edit, fail, timelineEnd, fit, trackAt, token, tokenAlpha, family, overlayKinds } from '../lib/store.svelte';
   import { time, hz, rowFreq } from '../lib/format';
 
   let host: HTMLDivElement;
@@ -16,6 +16,17 @@
   let reqWave = 0;
   let reqSpec = 0;
 
+  // the measurement strips under the waveform: curves need some height to
+  // read, maps are only bars
+  const stripH: Record<OverlayKind, number> = { speed: 36, azimuth: 36, dropouts: 16, errors: 16 };
+  const stripName: Record<OverlayKind, string> = { speed: 'Speed', azimuth: 'Azimuth', dropouts: 'Dropouts', errors: 'Errors' };
+  const strips = $derived(ui.view?.layout.length ? overlayKinds(family()).filter((k) => ui.overlays[k]) : []);
+  // plain text, so the pictures are only fetched again when it changes
+  const stripKey = $derived(strips.join());
+  const measured = $derived(ui.view ? ui.view.events.length + JSON.stringify([ui.view.layout, ui.view.project.sources.map((s) => s.fx.analysis)]) : '');
+  let stripUrl = $state<Partial<Record<OverlayKind, string>>>({});
+  let reqStrip = 0;
+
   const span = $derived(Math.max(1e-3, ui.t1 - ui.t0));
   const x = (t: number) => ((t - ui.t0) / span) * W;
   const tAt = (px: number) => ui.t0 + (px / W) * span;
@@ -24,7 +35,7 @@
   function layoutLanes() {
     if (!host) return;
     W = Math.max(100, host.clientWidth);
-    const h = Math.max(120, host.clientHeight - 24 - 14 - 2);
+    const h = Math.max(120, host.clientHeight - 24 - 14 - 2 - strips.reduce((n, k) => n + stripH[k], 0));
     if (ui.mode === 'both') {
       waveH = Math.floor(h * 0.45);
       specH = h - waveH;
@@ -45,6 +56,7 @@
 
   $effect(() => {
     void ui.mode;
+    void stripKey;
     layoutLanes();
   });
 
@@ -58,6 +70,7 @@
     const [t0, t1, w, h, vz] = [ui.t0, ui.t1, W, waveH, ui.vzoom];
     const gen = ui.view?.layout.length + ':' + (ui.view?.analysed ?? false) + ':' + (ui.view?.stale ?? 0) + ':' + JSON.stringify(ui.view?.layout.map((l) => l.ratio));
     void gen;
+    void ui.themeGen;
     if (!ui.view || h < 10 || !ui.view.layout.length) return;
     const id = ++reqWave;
     const dpr = window.devicePixelRatio || 1;
@@ -74,6 +87,7 @@
     const [t0, t1, w, h] = [ui.t0, ui.t1, W, specH];
     const gen = (ui.view?.layout.length ?? 0) + JSON.stringify(ui.view?.layout.map((l) => l.ratio));
     void gen;
+    void ui.themeGen;
     if (!ui.view || h < 10 || !ui.view.layout.length) return;
     const id = ++reqSpec;
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -83,6 +97,25 @@
         if (id === reqSpec) specUrl = toUrl(buf, specUrl);
       } catch (e) { fail(e); }
     }, 80);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    const [t0, t1, w] = [ui.t0, ui.t1, W];
+    const kinds = stripKey ? (stripKey.split(',') as OverlayKind[]) : [];
+    void measured;
+    void ui.themeGen;
+    const id = ++reqStrip;
+    const dpr = window.devicePixelRatio || 1;
+    const timer = setTimeout(async () => {
+      for (const k of kinds) {
+        try {
+          const buf = await api.tileOverlay(t0, t1, Math.round(w * dpr), Math.round(stripH[k] * dpr), k);
+          if (id !== reqStrip) return;
+          stripUrl[k] = toUrl(buf, stripUrl[k] ?? '');
+        } catch (e) { fail(e); }
+      }
+    }, 60);
     return () => clearTimeout(timer);
   });
 
@@ -196,11 +229,11 @@
     drag = { kind: 'select', x0: px, y0: e.clientY - r.top, area, moved: false, top: r.top, h: r.height };
   }
 
-  function scrub(px: number) {
+  function scrub(px: number, last = false) {
     const t = Math.max(0, Math.min(timelineEnd(), tAt(px)));
     ui.tick.pos = t;
     const now = performance.now();
-    if (now - lastScrub > 60) {
+    if (last || now - lastScrub > 60) {
       lastScrub = now;
       api.seek(t);
     }
@@ -262,6 +295,9 @@
       api.seek(t);
       const tv = trackAt(t);
       if (tv) ui.selTrack = tv.id;
+    } else if (d.kind === 'scrub') {
+      // moves in between are thinned out; where it ends has to count
+      scrub(localX(e), true);
     } else if (d.kind === 'select' && ui.selection && ui.loop) {
       api.setLoop([ui.selection.a, ui.selection.b]);
     }
@@ -334,6 +370,12 @@
         {#if waveUrl}<img src={waveUrl} alt="" draggable="false" />{/if}
       </div>
     {/if}
+    {#each strips as k (k)}
+      <div class="strip" style="height:{stripH[k]}px">
+        {#if stripUrl[k]}<img src={stripUrl[k]} alt="" draggable="false" />{/if}
+        <span class="striplab small">{stripName[k]}</span>
+      </div>
+    {/each}
     {#if specH > 0}
       <div class="lane spec" style="height:{specH}px" onpointerdown={(e) => down(e, 'spec')} role="presentation">
         {#if specUrl}<img src={specUrl} alt="" draggable="false" />{/if}
@@ -403,6 +445,9 @@
   .lanes { position: relative; flex: 1; }
   .lane { position: relative; overflow: hidden; border-top: 1px solid var(--border); cursor: crosshair; }
   .lane img { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: auto; pointer-events: none; }
+  .strip { position: relative; box-sizing: border-box; overflow: hidden; border-top: 1px solid var(--border); }
+  .strip img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .striplab { position: absolute; top: 0; right: 4px; font-size: 10px; line-height: 14px; color: var(--muted); pointer-events: none; }
   .over { position: absolute; inset: 0; pointer-events: none; }
   .side { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
   .sidelab { position: absolute; bottom: 2px; left: 4px; color: var(--muted); }

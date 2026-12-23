@@ -15,6 +15,13 @@
   let level = $state(false);
   let fades = $state(false);
 
+  // a preset belongs to a family of media, and the list only offers those
+  const fam = $derived(ui.media?.media.find((m) => m.id === medium)?.family ?? 'vinyl');
+  $effect(() => {
+    void fam;
+    preset = '';
+  });
+
   $effect(() => {
     if (!ui.presets.length) api.presets().then((p) => (ui.presets = p)).catch(fail);
   });
@@ -57,7 +64,7 @@
       <label class="row"><span style="width:90px">Preset</span>
         <select class="grow" bind:value={preset}>
           <option value="">Default settings</option>
-          {#each ui.presets.filter((p) => (p.family ?? 'vinyl') === (ui.media?.media.find((m) => m.id === medium)?.family ?? 'vinyl')) as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+          {#each ui.presets.filter((p) => (p.family ?? 'vinyl') === fam) as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
         </select></label>
       <div class="row"><span style="width:90px" class="muted">Files are</span>
         <button class:on={!cleaned} onclick={() => (cleaned = false)}>Raw</button>

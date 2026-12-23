@@ -11,11 +11,15 @@
 
   let typing = $state(false);
   let text = $state('');
+  let was = '';
   const shown = $derived(typing ? text : (isFinite(value) ? value.toFixed(digits) : ''));
 
   function commit() {
     if (!typing) return;
     typing = false;
+    // nothing typed: the box shows a rounded value, which must not replace
+    // the exact one just because it was clicked
+    if (text === was) return;
     const v = parseFloat(text.replace(',', '.'));
     if (isFinite(v)) onchange(Math.min(max, Math.max(min, v)));
   }
@@ -27,7 +31,7 @@
     <span class="grow"></span>
     <span class="box">
       <input type="text" class="mono val" {disabled} value={shown} aria-label="{label} value"
-        onfocus={(e) => { text = value.toFixed(digits); typing = true; (e.target as HTMLInputElement).select(); }}
+        onfocus={(e) => { text = was = isFinite(value) ? value.toFixed(digits) : ''; typing = true; (e.target as HTMLInputElement).select(); }}
         oninput={(e) => (text = (e.target as HTMLInputElement).value)}
         onblur={commit}
         onkeydown={(e) => { e.stopPropagation(); if (e.key === 'Enter') { commit(); (e.target as HTMLInputElement).blur(); } if (e.key === 'Escape') { typing = false; (e.target as HTMLInputElement).blur(); } }} />

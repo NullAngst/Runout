@@ -58,6 +58,15 @@
     edit(label, (p) => f(p.medium.preset, p));
   }
 
+  /** A number typed into a field. An empty field is not a number: put the old
+   * one back rather than sending nothing as a setting. */
+  function typed(e: Event, label: string, old: number, f: (p: Project, v: number) => void) {
+    const el = e.target as HTMLInputElement;
+    const v = parseFloat(el.value);
+    if (isFinite(v)) edit(label, (p) => f(p, v));
+    else el.value = String(old);
+  }
+
   function setUnit(u: SpeedUnit) {
     med('Speed unit', (m, p) => {
       m.speed.unit = u;
@@ -199,9 +208,9 @@
           <span class="lab">Band limit</span>
           <div class="row">
             <label class="row"><input type="checkbox" checked={p.chain.band_limit.enabled} onchange={(e) => edit('Band limit', (p) => (p.chain.band_limit.enabled = (e.target as HTMLInputElement).checked))} /> On</label>
-            <input type="number" step="1" value={p.chain.band_limit.low_hz} onkeydown={(e) => e.stopPropagation()} onchange={(e) => edit('Band limit low', (p) => (p.chain.band_limit.low_hz = parseFloat((e.target as HTMLInputElement).value)))} />
+            <input type="number" step="1" value={p.chain.band_limit.low_hz} onkeydown={(e) => e.stopPropagation()} onchange={(e) => typed(e, 'Band limit low', p.chain.band_limit.low_hz, (p, v) => (p.chain.band_limit.low_hz = v))} />
             <span class="muted small">to</span>
-            <input type="number" step="100" value={p.chain.band_limit.high_hz} onkeydown={(e) => e.stopPropagation()} onchange={(e) => edit('Band limit high', (p) => (p.chain.band_limit.high_hz = parseFloat((e.target as HTMLInputElement).value)))} />
+            <input type="number" step="100" value={p.chain.band_limit.high_hz} onkeydown={(e) => e.stopPropagation()} onchange={(e) => typed(e, 'Band limit high', p.chain.band_limit.high_hz, (p, v) => (p.chain.band_limit.high_hz = v))} />
             <span class="muted small">Hz</span>
           </div>
 
@@ -224,8 +233,8 @@
             <select value={p.chain.level.mode} onchange={(e) => edit('Level mode', (p) => (p.chain.level.mode = (e.target as HTMLSelectElement).value as any))}>
               <option value="track">Per track</option><option value="album">Album</option>
             </select>
-            <input type="number" step="0.5" value={p.chain.level.target_lufs} title="Target, LUFS" onkeydown={(e) => e.stopPropagation()} onchange={(e) => edit('Level target', (p) => (p.chain.level.target_lufs = parseFloat((e.target as HTMLInputElement).value)))} /><span class="muted small">LUFS</span>
-            <input type="number" step="0.1" value={p.chain.level.ceiling_dbtp} title="Ceiling, dBTP" onkeydown={(e) => e.stopPropagation()} onchange={(e) => edit('Level ceiling', (p) => (p.chain.level.ceiling_dbtp = parseFloat((e.target as HTMLInputElement).value)))} /><span class="muted small">dBTP</span>
+            <input type="number" step="0.5" value={p.chain.level.target_lufs} title="Target, LUFS" onkeydown={(e) => e.stopPropagation()} onchange={(e) => typed(e, 'Level target', p.chain.level.target_lufs, (p, v) => (p.chain.level.target_lufs = v))} /><span class="muted small">LUFS</span>
+            <input type="number" step="0.1" value={p.chain.level.ceiling_dbtp} title="Ceiling, dBTP" onkeydown={(e) => e.stopPropagation()} onchange={(e) => typed(e, 'Level ceiling', p.chain.level.ceiling_dbtp, (p, v) => (p.chain.level.ceiling_dbtp = v))} /><span class="muted small">dBTP</span>
           </div>
 
           <span class="lab">Export</span>
