@@ -18,7 +18,7 @@ use runout_engine::audio::WavWriter;
 use runout_engine::auto::{stop_detector, StopDetector};
 use runout_engine::media::{CapturePath, CaptureSpec};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -233,6 +233,9 @@ pub struct Opts {
     pub rpms: Vec<f32>,
 }
 
+/// The picked input, or the default one when none was picked. A picked input
+/// that is gone is an error: quietly recording the webcam's microphone instead
+/// of the turntable costs a whole side.
 fn find_device(id: Option<&str>) -> Result<cpal::Device, String> {
     let host = cpal::default_host();
     if let Some(id) = id {
@@ -243,6 +246,7 @@ fn find_device(id: Option<&str>) -> Result<cpal::Device, String> {
                 }
             }
         }
+        return Err(format!("the input you picked ({id}) is not connected. Plug it in or pick another one."));
     }
     host.default_input_device().ok_or_else(|| "no input device found".into())
 }
@@ -326,6 +330,16 @@ fn open_writer(opts: &Opts, rate: u32, chans: usize, bits: u16) -> Result<Option
     }
 }
 
+/// Close the recording. When that fails, on a full disk say, everything
+/// written before it is still good: put the header right and keep it.
+fn close(w: WavWriter, path: Option<&Path>, notes: &mut Vec<String>) -> Result<(), String> {
+    let Err(err) = w.finish() else { return Ok(()) };
+    let Some(p) = path else { return Err(err.to_string()) };
+    runout_engine::audio::repair_wav_header(p).map_err(|_| err.to_string())?;
+    notes.push(format!("The recording could not be finished ({err}). What reached the disk is kept."));
+    Ok(())
+}
+
 fn run_analog(opts: Opts, stop: Arc<AtomicBool>, level: Arc<Level>, ready: std::sync::mpsc::Sender<Result<(), String>>) -> Result<Done, String> {
     let fail = |e: String, ready: &std::sync::mpsc::Sender<Result<(), String>>| {
         let _ = ready.send(Err(e.clone()));
@@ -350,7 +364,16 @@ fn run_analog(opts: Opts, stop: Arc<AtomicBool>, level: Arc<Level>, ready: std::
         lv.meter(&v, chans, full);
         let _ = tx.send(v);
     };
-    let err = |e: cpal::Error| eprintln!("capture: {e}");
+    // set when the device goes away: no more audio comes after that
+    let lost = Arc::new(AtomicBool::new(false));
+    let l2 = lost.clone();
+    let err = move |e: cpal::Error| {
+        eprintln!("capture: {e}");
+        if matches!(e.kind(), cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated) {
+            l2.store(true, Ordering::Relaxed);
+        }
+    };
+    let mut notes: Vec<String> = Vec::new();
     let stream = match (fmt, bits) {
         (cpal::SampleFormat::I16, 16) => dev.build_input_stream(cfg.clone(), move |d: &[i16], _: &cpal::InputCallbackInfo| push(d.iter().map(|s| *s as i32).collect()), err, None),
         (cpal::SampleFormat::I16, _) => dev.build_input_stream(cfg.clone(), move |d: &[i16], _: &cpal::InputCallbackInfo| push(d.iter().map(|s| (*s as i32) << 8).collect()), err, None),
@@ -388,10 +411,15 @@ fn run_analog(opts: Opts, stop: Arc<AtomicBool>, level: Arc<Level>, ready: std::
         if stop.load(Ordering::Relaxed) {
             break;
         }
+        if lost.load(Ordering::Relaxed) {
+            notes.push("The input went away, so recording stopped there. Everything up to that point is kept.".into());
+            break;
+        }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(v) => {
                 if let Some(w) = writer.as_mut() {
-                    if w.write(&v).is_err() {
+                    if let Err(e) = w.write(&v) {
+                        notes.push(format!("Recording stopped: {e}."));
                         stop.store(true, Ordering::Relaxed);
                         break;
                     }
@@ -431,7 +459,7 @@ fn run_analog(opts: Opts, stop: Arc<AtomicBool>, level: Arc<Level>, ready: std::
         frames += (v.len() / chans) as u64;
     }
     if let Some(w) = writer {
-        w.finish().map_err(|e| e.to_string())?;
+        close(w, opts.path.as_deref(), &mut notes)?;
     }
     Ok(Done {
         path: opts.path,
@@ -443,7 +471,7 @@ fn run_analog(opts: Opts, stop: Arc<AtomicBool>, level: Arc<Level>, ready: std::
         clipped: level.clipped.load(Ordering::Relaxed),
         bit_perfect: None,
         emphasis: None,
-        notes: Vec::new(),
+        notes,
     })
 }
 
@@ -565,7 +593,14 @@ fn run_digital(opts: Opts, stop: Arc<AtomicBool>, level: Arc<Level>, ready: std:
                 n
             })
         } else if fmt == Format::s24() {
-            pcm.io_i32_s24().and_then(|io| io.readi(&mut buf))
+            pcm.io_i32_s24().and_then(|io| io.readi(&mut buf)).map(|n| {
+                // the top byte is padding, and not every card copies the sign
+                // into it: without that, quiet negative samples read as clipping
+                for v in buf[..n * 2].iter_mut() {
+                    *v = (*v << 8) >> 8;
+                }
+                n
+            })
         } else {
             pcm.io_i32().and_then(|io| io.readi(&mut buf)).map(|n| {
                 for v in buf[..n * 2].iter_mut() {
@@ -581,7 +616,10 @@ fn run_digital(opts: Opts, stop: Arc<AtomicBool>, level: Arc<Level>, ready: std:
                     notes.push(format!("capture stopped: {e}"));
                     break;
                 }
-                notes.push("an overrun dropped some samples; the capture went on".into());
+                let dropped = "an overrun dropped some samples; the capture went on";
+                if !notes.iter().any(|n| n == dropped) {
+                    notes.push(dropped.into());
+                }
                 continue;
             }
         };
@@ -598,7 +636,8 @@ fn run_digital(opts: Opts, stop: Arc<AtomicBool>, level: Arc<Level>, ready: std:
         }
         level.meter(v, 2, full);
         if let Some(w) = writer.as_mut() {
-            if w.write(v).is_err() {
+            if let Err(e) = w.write(v) {
+                notes.push(format!("Recording stopped: {e}."));
                 break;
             }
         }
@@ -627,12 +666,17 @@ fn run_digital(opts: Opts, stop: Arc<AtomicBool>, level: Arc<Level>, ready: std:
     let mut bits = 24u16;
     let bit_perfect = if check { Some(low == 0) } else { None };
     if let Some(w) = writer {
-        w.finish().map_err(|e| e.to_string())?;
+        close(w, opts.path.as_deref(), &mut notes)?;
         if bit_perfect == Some(true) {
             if let Some(p) = &opts.path {
-                if runout_engine::audio::shrink_to_16(p).map_err(|e| e.to_string())? {
-                    bits = 16;
-                    notes.push("Bit-perfect for the whole capture: the raw is stored as 16-bit.".into());
+                match runout_engine::audio::shrink_to_16(p) {
+                    Ok(true) => {
+                        bits = 16;
+                        notes.push("Bit-perfect for the whole capture: the raw is stored as 16-bit.".into());
+                    }
+                    Ok(false) => {}
+                    // the 24-bit file holds the same audio
+                    Err(e) => notes.push(format!("Bit-perfect for the whole capture, but it could not be stored as 16-bit ({e}): it stays 24-bit.")),
                 }
             }
         } else if bit_perfect == Some(false) {

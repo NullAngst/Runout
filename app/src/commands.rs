@@ -124,6 +124,10 @@ pub fn project_new(st: State<'_, App>, name: String, parent: Option<String>, med
     if st.capture.lock().unwrap().is_some() {
         return Err("stop the capture first".into());
     }
+    // a job writes its results into whatever project is open when it ends
+    if let Some(j) = st.busy.lock().unwrap().as_ref() {
+        return Err(format!("wait for the running job to finish first ({j})"));
+    }
     let name = export::safe_name(name.trim());
     let parent = parent.map(PathBuf::from).unwrap_or_else(projects_root);
     let dir = parent.join(format!("{name}.runout"));
@@ -161,6 +165,8 @@ pub fn project_new(st: State<'_, App>, name: String, parent: Option<String>, med
     reset(&mut inner, p, Some(dir.clone()));
     st.push_ctx(&inner);
     st.player.send(Cmd::Pause);
+    // the loop belonged to a selection on the old timeline
+    st.player.send(Cmd::Loop(None));
     mark_open(&st, &dir);
     Ok(st.view(&inner))
 }
@@ -174,19 +180,29 @@ fn reset(inner: &mut Inner, p: Project, dir: Option<PathBuf>) {
     inner.audio.clear();
     inner.clicks.clear();
     inner.peaks.clear();
+    // sides are numbered from 1 in every project
+    inner.program_changes.clear();
     inner.gen += 1;
 }
 
-fn load_sources(app: &AppHandle, job: &str, p: &Project, dir: &Path) -> R<std::collections::HashMap<u64, Arc<SourceAudio>>> {
-    let mut map = std::collections::HashMap::new();
+type Audio = std::collections::HashMap<u64, Arc<SourceAudio>>;
+
+/// Read every side's audio. A side whose file is gone or unreadable is left
+/// out and reported, so one moved file does not lock the whole project away.
+fn load_sources(app: &AppHandle, job: &str, p: &Project, dir: &Path) -> (Audio, Vec<String>) {
+    let mut map = Audio::new();
+    let mut missing = Vec::new();
     let n = p.sources.len().max(1);
     for (i, s) in p.sources.iter().enumerate() {
         progress(app, job, i as f32 / n as f32, &format!("Loading {}", s.name));
-        let path = p.resolve(dir, &s.path);
-        let a = audio::decode_file(&path).map_err(e)?;
-        map.insert(s.id, Arc::new(a));
+        match audio::decode_file(&p.resolve(dir, &s.path)) {
+            Ok(a) => {
+                map.insert(s.id, Arc::new(a));
+            }
+            Err(err) => missing.push(format!("{}: {err}", s.name)),
+        }
     }
-    Ok(map)
+    (map, missing)
 }
 
 #[tauri::command]
@@ -214,17 +230,19 @@ pub fn project_open(app: AppHandle, st: State<'_, App>, dir: String, autosave: O
                 }
             }
             let notes = p.migrate();
-            let audio = load_sources(&app, "open", &p, &d)?;
+            let (audio, missing) = load_sources(&app, "open", &p, &d);
             let mut inner = st.inner.lock().unwrap();
             reset(&mut inner, p, Some(d.clone()));
             inner.audio = audio;
             // an upgraded project has unsaved changes: the new settings
             inner.dirty = autosave.unwrap_or(false) || saved_version < project::VERSION;
             st.player.send(Cmd::Pause);
+            st.player.send(Cmd::Loop(None));
             st.push_ctx(&inner);
             mark_open(&st, &d);
             let mut v = serde_json::to_value(st.view(&inner)).map_err(e)?;
             v["upgrade"] = serde_json::json!({ "from": saved_version, "to": project::VERSION, "notes": notes, "backup": if saved_version < project::VERSION { Some(format!("project.v{saved_version}.json")) } else { None } });
+            v["missing"] = serde_json::json!(missing);
             Ok(v)
         })();
         st.end_job(&app, "open", r);
@@ -248,10 +266,20 @@ pub fn project_save(st: State<'_, App>) -> R<ProjectView> {
 }
 
 #[tauri::command]
-pub fn project_set(st: State<'_, App>, project: Project, label: String) -> ProjectView {
+pub fn project_set(st: State<'_, App>, mut project: Project, label: String) -> R<ProjectView> {
     let mut inner = st.inner.lock().unwrap();
+    // Sides only come and go through their own commands. A different set means
+    // a capture or an import landed while this edit was on its way, and taking
+    // the edit would throw that side out again.
+    let ids = |p: &Project| p.sources.iter().map(|s| s.id).collect::<std::collections::BTreeSet<_>>();
+    if ids(&project) != ids(&inner.project) {
+        return Err("the project changed while you were editing it: make that change again".into());
+    }
+    // The window never edits measurements, and they do not survive the trip:
+    // a track key is a 64-bit number and JavaScript rounds it.
+    project.keep_measurements(&inner.project);
     st.commit(&mut inner, project, &label);
-    st.view(&inner)
+    Ok(st.view(&inner))
 }
 
 #[tauri::command]
@@ -342,19 +370,24 @@ pub fn folder_commit(app: AppHandle, st: State<'_, App>, items: Vec<ImportItem>)
     std::thread::spawn(move || {
         let st = app_state(&app);
         let r = (|| -> R<serde_json::Value> {
-            let mut p = st.inner.lock().unwrap().project.clone();
+            // Read everything first and take the project after: this can run for
+            // minutes, and edits made in the meantime have to stay.
             let n = items.len().max(1);
-            let mut i = 0usize;
-            let added = ops::import_items(&mut p, &items, &mut |path| {
-                progress(&app, "folder", i as f32 / n as f32, &format!("Reading {}", Path::new(path).file_name().unwrap_or_default().to_string_lossy()));
-                i += 1;
-                audio::decode_file(Path::new(path)).map(Arc::new)
-            })
-            .map_err(e)?;
+            let mut loaded = std::collections::HashMap::new();
+            for (i, it) in items.iter().enumerate() {
+                if st.cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                progress(&app, "folder", i as f32 / n as f32, &format!("Reading {}", Path::new(&it.path).file_name().unwrap_or_default().to_string_lossy()));
+                loaded.insert(it.path.clone(), Arc::new(audio::decode_file(Path::new(&it.path)).map_err(e)?));
+            }
+            progress(&app, "folder", 0.95, "Adding the files");
+            let mut inner = st.inner.lock().unwrap();
+            let mut p = inner.project.clone();
+            let added = ops::import_items(&mut p, &items, &mut |path| loaded.get(path).cloned().ok_or_else(|| runout_engine::Error::Project(format!("{path} was not read")))).map_err(e)?;
             if let Some((sid, a)) = added.iter().find(|(sid, _)| p.source(*sid).map(|s| s.raw).unwrap_or(false)) {
                 ops::auto_new_source(&mut p, *sid, a);
             }
-            let mut inner = st.inner.lock().unwrap();
             for (sid, a) in added {
                 inner.audio.insert(sid, a);
             }
@@ -637,7 +670,10 @@ pub fn auto_stage(st: State<'_, App>, stage: String, track_id: Option<u64>) -> R
 pub fn learn_noise(st: State<'_, App>, from: f64, to: f64) -> R<ProjectView> {
     edit(&st, "Learn noise", |p, inner| {
         let (sid, a) = App::to_source(inner, from.min(to)).ok_or("select some noise on a side")?;
-        let (_, b) = App::to_source(inner, from.max(to)).ok_or("select some noise on a side")?;
+        let (sid2, b) = App::to_source(inner, from.max(to)).ok_or("select some noise on a side")?;
+        if sid != sid2 {
+            return Err("select noise on one side only".into());
+        }
         let audio = inner.audio.get(&sid).ok_or("audio not loaded")?;
         let rate = audio.rate as f64;
         if b - a < 0.2 {
@@ -654,7 +690,10 @@ pub fn learn_noise(st: State<'_, App>, from: f64, to: f64) -> R<ProjectView> {
 pub fn add_repair(st: State<'_, App>, from: f64, to: f64, band: Option<(f32, f32)>) -> R<ProjectView> {
     edit(&st, "Repair", |p, inner| {
         let (sid, a) = App::to_source(inner, from.min(to)).ok_or("select a region on a side")?;
-        let (_, b) = App::to_source(inner, from.max(to)).ok_or("select a region on a side")?;
+        let (sid2, b) = App::to_source(inner, from.max(to)).ok_or("select a region on a side")?;
+        if sid != sid2 {
+            return Err("a repair cannot span two sides".into());
+        }
         if b - a > 5.0 {
             return Err("repair regions are limited to 5 s".into());
         }
@@ -687,7 +726,7 @@ pub fn analyze(app: AppHandle, st: State<'_, App>, all: bool) -> R<()> {
             // 1. what the tape and digital stages need: wow and azimuth curves,
             // best channel, digital errors. Redone when missing, or for Analyze all.
             let mut notes: Vec<String> = Vec::new();
-            let ids: Vec<u64> = p.sources.iter().filter(|s| s.raw || s.kind != SourceKind::Folder).map(|s| s.id).collect();
+            let ids: Vec<u64> = p.sources.iter().filter(|s| audio.contains_key(&s.id) && (s.raw || s.kind != SourceKind::Folder)).map(|s| s.id).collect();
             for (i, sid) in ids.iter().enumerate() {
                 let Some(s) = p.source(*sid) else { continue };
                 let an = &s.fx.analysis;
@@ -728,7 +767,7 @@ pub fn analyze(app: AppHandle, st: State<'_, App>, all: bool) -> R<()> {
                 st.push_ctx(&inner);
                 p = inner.project.clone();
             }
-            let order: Vec<u64> = p.ordered_tracks().iter().filter(|t| all || !p.analysis_fresh(t)).map(|t| t.id).collect();
+            let order: Vec<u64> = p.ordered_tracks().iter().filter(|t| audio.contains_key(&t.source_id) && (all || !p.analysis_fresh(t))).map(|t| t.id).collect();
             let n = order.len().max(1);
             let mut results = Vec::new();
             for (i, id) in order.iter().enumerate() {
@@ -751,13 +790,13 @@ pub fn analyze(app: AppHandle, st: State<'_, App>, all: bool) -> R<()> {
                         t.analysis = Some(an.analysis.clone());
                     }
                 }
+                // the stretch of timeline this replaces, cuts included
+                let (lo, hi) = (an.start, an.start + an.len as i64);
                 // dropouts go on the source's map, for the overlay and [ ]
                 if !an.events.is_empty() || inner.project.source(sid).map(|s| !s.fx.analysis.dropouts().is_empty()).unwrap_or(false) {
-                    let range = (an.start, an.start + (an.peaks.len() * runout_engine::audio::PEAK_BUCKET) as i64);
-                    auto::store_dropouts(&mut inner.project, sid, &an.events, range);
+                    auto::store_dropouts(&mut inner.project, sid, &an.events, (lo, hi));
                 }
                 let clicks = inner.clicks.entry(sid).or_default();
-                let (lo, hi) = (an.start, an.start + (an.peaks.len() * runout_engine::audio::PEAK_BUCKET) as i64);
                 clicks.retain(|c| c.pos < lo || c.pos >= hi);
                 clicks.extend(an.clicks.iter().copied());
                 clicks.sort_by_key(|c| c.pos);
@@ -856,14 +895,20 @@ pub fn export_run(app: AppHandle, st: State<'_, App>) -> R<()> {
             // keep refreshed analysis (ceiling fixes, after-loudness)
             let mut inner = st.inner.lock().unwrap();
             for t in p.tracks {
+                // unless the track was edited while the export ran
+                let key_now = inner.project.track(t.id).map(|c| inner.project.track_key(c));
+                if key_now.is_none() || key_now != t.analysis.as_ref().map(|a| a.key) {
+                    continue;
+                }
                 if let Some(cur) = inner.project.tracks.iter_mut().find(|x| x.id == t.id) {
                     cur.analysis = t.analysis;
                 }
             }
             inner.dirty = true;
             if let Some(d) = inner.dir.clone() {
-                let _ = inner.project.save(&d);
-                inner.dirty = false;
+                // still unsaved if this fails, so autosave and the prompt on
+                // closing both know about it
+                inner.dirty = inner.project.save(&d).is_err();
             }
             Ok(serde_json::to_value(&res).map_err(e)?)
         })();
@@ -972,11 +1017,17 @@ pub fn apply_tracklist(st: State<'_, App>, tracks: Vec<TracklistEntry>, snap: bo
                 let first = p.tracks.iter().filter(|t| t.source_id == sid).map(|t| t.start_s).fold(f64::MAX, f64::min);
                 let first = if first == f64::MAX { 0.0 } else { first };
                 let bounds = auto::snap_to_lengths(a, first, &lengths);
+                if bounds.is_empty() {
+                    continue;
+                }
+                // cuts are the listener's own work: they stay where they are
+                let cuts: Vec<project::Join> = p.tracks.iter().filter(|t| t.source_id == sid).flat_map(|t| t.joins.iter().cloned()).collect();
                 p.tracks.retain(|t| t.source_id != sid);
                 for (i, (s, e2)) in bounds.into_iter().enumerate() {
                     let id = ops::new_track(p, sid, s, e2);
                     if let Some(t) = p.tracks.iter_mut().find(|t| t.id == id) {
                         t.title = list.get(i).map(|x| x.title.clone()).unwrap_or_default();
+                        t.joins = runout_engine::cuts::within(&cuts, s, e2);
                     }
                 }
             } else {
@@ -1065,6 +1116,10 @@ pub fn capture_start(st: State<'_, App>, name: String, device: Option<String>, a
     if cap.is_some() {
         return Err("already capturing".into());
     }
+    // the side would land in the project being opened
+    if st.busy.lock().unwrap().as_deref() == Some("open") {
+        return Err("wait for the project to open first".into());
+    }
     st.player.send(Cmd::Pause);
     let fname = export::safe_name(&name);
     let mut path = dir.join("captures").join(format!("{fname}.wav"));
@@ -1110,6 +1165,12 @@ pub async fn capture_stop(app: AppHandle) -> R<CaptureResult> {
         let Some(path) = done.path.clone() else {
             return Ok(CaptureResult { level_check: true, peak_db: done.peak_db, seconds, clipped: done.clipped, auto_stopped: false, view: None, bit_perfect: None, notes: done.notes, rate: done.rate, bits: done.bits });
         };
+        if done.frames == 0 {
+            // an empty side only gets in the way of everything after it
+            let _ = std::fs::remove_file(&path);
+            clear_capture_marker(&st);
+            return Err("nothing was recorded: the input sent no audio".into());
+        }
         let view = add_capture(&st, &path, &cap.name, done.emphasis == Some(true))?;
         Ok(CaptureResult { level_check: false, peak_db: done.peak_db, seconds, clipped: done.clipped, auto_stopped: done.auto_stopped, view: Some(view), bit_perfect: done.bit_perfect, notes: done.notes, rate: done.rate, bits: done.bits })
     })
@@ -1129,6 +1190,14 @@ fn tone_on_arrival(p: &mut Project, sid: u64, a: &SourceAudio) {
     }
 }
 
+/// The capture is in a saved project, or gone: nothing to recover next time.
+fn clear_capture_marker(st: &App) {
+    let mut s = st.session.lock().unwrap();
+    s.capture = None;
+    s.capture_name = None;
+    s.save();
+}
+
 fn add_capture(st: &App, path: &Path, name: &str, emphasis: bool) -> R<ProjectView> {
     let a = Arc::new(audio::decode_file(path).map_err(e)?);
     let mut inner = st.inner.lock().unwrap();
@@ -1145,12 +1214,11 @@ fn add_capture(st: &App, path: &Path, name: &str, emphasis: bool) -> R<ProjectVi
     }
     inner.audio.insert(sid, a);
     st.commit(&mut inner, p, "Capture");
-    let _ = inner.project.save(&dir);
-    inner.dirty = false;
-    let mut s = st.session.lock().unwrap();
-    s.capture = None;
-    s.capture_name = None;
-    s.save();
+    inner.dirty = inner.project.save(&dir).is_err();
+    // until the project that lists it is on disk, a crash would orphan it
+    if !inner.dirty {
+        clear_capture_marker(st);
+    }
     Ok(st.view(&inner))
 }
 
@@ -1159,8 +1227,10 @@ fn add_capture(st: &App, path: &Path, name: &str, emphasis: bool) -> R<ProjectVi
 pub fn recover_capture(st: State<'_, App>, path: String, name: Option<String>) -> R<ProjectView> {
     let p = PathBuf::from(&path);
     audio::repair_wav_header(&p).map_err(e)?;
+    let v = add_capture(&st, &p, name.as_deref().unwrap_or("Recovered side"), false)?;
+    // only now: a recovery that failed can be tried again
     *st.recovery.lock().unwrap() = None;
-    add_capture(&st, &p, name.as_deref().unwrap_or("Recovered side"), false)
+    Ok(v)
 }
 
 #[derive(Serialize)]
@@ -1217,7 +1287,7 @@ pub fn set_monitor(st: State<'_, App>, mode: u8) {
 pub fn batch_plan(root: String) -> Vec<String> {
     let p = PathBuf::from(&root);
     let mut v: Vec<String> = batch::album_folders(&p).into_iter().map(|d| d.to_string_lossy().to_string()).collect();
-    let direct = std::fs::read_dir(&p).map(|rd| rd.filter_map(|e| e.ok()).any(|e| project::is_audio(&e.path()))).unwrap_or(false);
+    let direct = std::fs::read_dir(&p).map(|rd| rd.filter_map(|e| e.ok()).any(|e| project::is_audio(&e.path()) && !project::is_hidden(&e.path()))).unwrap_or(false);
     if v.is_empty() || direct {
         v.insert(0, root);
     }
@@ -1240,6 +1310,7 @@ pub fn batch_run(app: AppHandle, st: State<'_, App>, folders: Vec<String>, prese
         let n = folders.len().max(1);
         let mut done = Vec::new();
         let mut failed = Vec::new();
+        let mut claimed = batch::Claimed::default();
         for (i, f) in folders.iter().enumerate() {
             if st.cancel.load(Ordering::Relaxed) {
                 break;
@@ -1254,6 +1325,7 @@ pub fn batch_run(app: AppHandle, st: State<'_, App>, folders: Vec<String>, prese
                     media::apply_to_project(&mut start, m, None, None);
                 }
                 let (mut p, sources) = batch::folder_project_in(start, Path::new(f), &opts, pr.as_ref(), &|m| prog(0.0, m))?;
+                claimed.claim(&mut p, Path::new(f))?;
                 export::export(&mut p, Path::new("/"), &sources, &prog, &st.cancel)
             })();
             match r {
@@ -1534,12 +1606,14 @@ pub fn join_program_change(st: State<'_, App>, source_id: u64, start_s: f64, end
 #[tauri::command]
 pub fn speed_from_length(st: State<'_, App>, source_id: u64, track_id: Option<u64>, want_s: f64) -> R<ProjectView> {
     edit(&st, "Speed from length", |p, inner| {
+        if p.chain.digital {
+            return Err("a digital source runs at exactly the right speed".into());
+        }
         let a = inner.audio.get(&source_id).ok_or("audio not loaded")?;
         // source seconds the length covers
         let span = match track_id.and_then(|id| p.track(id)).filter(|t| t.source_id == source_id) {
             Some(t) => {
-                let cut: f64 = t.joins.iter().map(|j| j.end_s - j.start_s).sum();
-                (t.end_s - t.start_s - cut).max(0.0)
+                (t.end_s - t.start_s - runout_engine::cuts::cut_seconds(t)).max(0.0)
             }
             None => a.duration(),
         };
