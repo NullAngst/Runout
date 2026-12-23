@@ -1,7 +1,8 @@
 // Actions shared by buttons and keyboard shortcuts.
-import { open, ask } from '@tauri-apps/plugin-dialog';
+import { open, message } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
-import { ui, run, fail, toast, flushNow, timelineEnd, selectedTrack, trackAt, setView, fit } from './store.svelte';
+import { ui, run, fail, toast, flushNow, timelineEnd, selectedTrack, trackAt, setView, fit, medium } from './store.svelte';
+import { time } from './format';
 
 export async function importFiles() {
   if (!ui.view?.dir) return toast('Create or open a project first.', true);
@@ -29,9 +30,34 @@ export async function importFolder() {
   }
 }
 
+/** Settle unsaved changes before the project goes away. False means stay:
+ * Cancel was pressed, or saving failed. */
+export async function settle(question: string): Promise<boolean> {
+  await flushNow();
+  if (!ui.view?.dirty || !ui.view.dir) return true;
+  const r = await message(question, { title: 'Runout', kind: 'warning', buttons: { yes: 'Save', no: "Don't save", cancel: 'Cancel' } });
+  if (r === "Don't save" || r === 'No') return true;
+  if (r !== 'Save' && r !== 'Yes') return false;
+  try {
+    setView(await api.projectSave());
+    return true;
+  } catch (e) {
+    fail(e);
+    return false;
+  }
+}
+
+/** A capture belongs to the open project, so that one cannot be left. */
+function capturing(): boolean {
+  if (!ui.tick.capture.active) return false;
+  toast(ui.tick.capture.level_check ? 'Stop the level check first.' : 'Stop the recording first (Shift+Space).', true);
+  return true;
+}
+
 export async function openProject() {
+  if (capturing()) return;
   const dir = await open({ directory: true, defaultPath: ui.info?.projects_root });
-  if (!dir) return;
+  if (!dir || !(await settle('Save changes to this project first?'))) return;
   try {
     await api.projectOpen(String(dir));
   } catch (e) {
@@ -40,17 +66,85 @@ export async function openProject() {
 }
 
 export async function newProject() {
-  await flushNow();
-  if (ui.view?.dirty && ui.view.dir) {
-    const yes = await ask('Save changes to this project first?', { title: 'Runout', kind: 'warning', okLabel: 'Save', cancelLabel: "Don't save" });
-    if (yes) await api.projectSave().catch(fail);
-  }
+  if (capturing()) return;
+  if (ui.tick.busy) return toast('Wait for the running job to finish first.', true);
+  if (!(await settle('Save changes to this project first?'))) return;
   api.pause();
+  ui.loop = false;
   ui.view = null;
   ui.clicks = [];
   ui.selTrack = null;
   ui.selection = null;
   api.appInfo().then((i) => (ui.info = i)).catch(fail);
+}
+
+/** Open the project of a session that crashed, then add its capture. */
+export async function recover(autosave: boolean) {
+  const rec = ui.info?.recovery;
+  if (!rec?.project) return;
+  ui.recovering = { path: rec.capture, name: rec.capture_name };
+  try {
+    await api.projectOpen(rec.project, autosave);
+  } catch (e) {
+    ui.recovering = null;
+    fail(e);
+  }
+}
+
+/** The project of a recovery opened, or did not. The offer to recover only
+ * goes away once everything is back. */
+export async function finishRecovery(ok: boolean) {
+  const rc = ui.recovering;
+  ui.recovering = null;
+  if (!rc || !ok) return;
+  try {
+    if (rc.path) {
+      setView(await api.recoverCapture(rc.path, rc.name));
+      toast('Capture recovered.');
+    }
+    await dismissRecovery();
+  } catch (e) {
+    fail(e);
+  }
+}
+
+export async function dismissRecovery() {
+  await api.recoveryDismiss();
+  if (ui.info) ui.info.recovery = null;
+}
+
+let stopping = false;
+
+/** Stop the capture or level check, or collect one that ended by itself.
+ * Works from every step. */
+export async function stopCapture() {
+  if (stopping) return;
+  stopping = true;
+  const m = medium();
+  const digital = m?.capture.path === 'spdif';
+  const rule = m?.capture.stop;
+  try {
+    const r = await api.captureStop();
+    if (r.level_check) {
+      const head = -r.peak_db;
+      toast(r.clipped || head < 0.5
+        ? `Level check: the loudest part hit ${r.peak_db.toFixed(1)} dBFS. Turn the input down before recording.`
+        : `Level check: peak ${r.peak_db.toFixed(1)} dBFS, so ${head.toFixed(1)} dB of headroom.`, r.clipped || head < 0.5);
+    } else if (r.view) {
+      setView(r.view);
+      fit();
+      const sides = r.view.project.sources;
+      const why = rule === 'tape_end' ? ', stopped at the end of the tape' : rule === 'digital_silence' ? ', stopped at digital silence' : ', stopped at the run-out groove';
+      toast(`${sides[sides.length - 1]?.name || 'Side'} added: ${time(r.seconds)}${r.auto_stopped ? why : ''}.`);
+      if (r.bit_perfect === true) toast(`Bit-perfect: ${r.rate / 1000} kHz, ${r.bits}-bit, every sample a clean 16-bit value.`);
+      if (r.bit_perfect === false) toast('Not bit-perfect: the low bits carry data, so something between the source and the input changed the samples. Check that nothing resamples or adjusts volume.', true);
+      for (const n of r.notes) toast(n);
+      if (r.clipped && !digital) toast('This side clipped during capture. Declip is on, but a clipped capture cannot be fully fixed. Consider recording it again lower.', true);
+    }
+  } catch (e) {
+    fail(e);
+  }
+  stopping = false;
 }
 
 export async function save() {
@@ -205,13 +299,14 @@ export function onJob(job: string, ok: boolean, data: any, error: string | undef
   }
   switch (job) {
     case 'open': {
-      const { upgrade, ...view } = data;
+      const { upgrade, missing, ...view } = data;
       // nothing from the last project carries over into this one
       ui.selTrack = null;
       ui.selection = null;
       ui.scope = 'all';
       ui.lastExport = null;
       ui.clicks = [];
+      ui.loop = false;
       setView(view);
       fit();
       ui.step = view.project.sources.length ? (view.project.tracks.some((t: any) => t.analysis) ? 2 : 1) : 0;
@@ -220,6 +315,7 @@ export function onJob(job: string, ok: boolean, data: any, error: string | undef
         ui.dialog = 'upgrade';
       }
       toast(`Opened ${view.project.name}.`);
+      for (const m of (missing ?? []) as string[]) toast(`No audio for ${m}. Put the file back and open the project again.`, true);
       break;
     }
     case 'import':

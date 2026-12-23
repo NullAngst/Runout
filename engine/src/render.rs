@@ -58,16 +58,19 @@ pub fn render_range(src: &SourceAudio, fx: &chain::SourceFx, chain: &Chain, star
 }
 
 /// Cut a track's joins out of its rendered audio, crossfading across each
-/// cut. `start` is the processed-time start of the buffer.
-pub fn apply_joins(p: &Project, t: &Track, buf: &mut Vec<Vec<f32>>, start: i64) {
+/// cut. `start` is the processed-time start of the buffer. Returns the
+/// stretches that came out, as positions in the buffer before the cuts.
+pub fn apply_joins(p: &Project, t: &Track, buf: &mut Vec<Vec<f32>>, start: i64) -> Vec<(usize, usize)> {
     if t.joins.is_empty() {
-        return;
+        return Vec::new();
     }
-    let Some(s) = p.source(t.source_id) else { return };
+    let Some(s) = p.source(t.source_id) else { return Vec::new() };
     let chain = p.effective_chain(t);
     let rate = s.rate as f64;
-    let mut cuts: Vec<(i64, i64, usize)> = t
-        .joins
+    // projects saved before cuts were always merged can hold overlapping ones
+    let mut joins = t.joins.clone();
+    crate::cuts::merge(&mut joins);
+    let mut cuts: Vec<(i64, i64, usize)> = joins
         .iter()
         .map(|j| {
             let a = s.fx.to_processed(chain, j.start_s * rate).round() as i64 - start;
@@ -78,15 +81,19 @@ pub fn apply_joins(p: &Project, t: &Track, buf: &mut Vec<Vec<f32>>, start: i64) 
         .collect();
     // last first, so earlier positions stay valid
     cuts.sort_by_key(|c| std::cmp::Reverse(c.0));
-    for (a, b, xf) in cuts {
+    let n = buf.first().map(|c| c.len()).unwrap_or(0);
+    let bounds: Vec<(usize, usize)> = cuts.iter().map(|c| (c.0.clamp(0, n as i64) as usize, c.1.clamp(0, n as i64) as usize)).collect();
+    let mut spans = Vec::new();
+    for (i, &(a, b)) in bounds.iter().enumerate() {
+        if b <= a {
+            continue;
+        }
+        // the crossfade only reaches into audio that stays, never into the
+        // cut before or after this one
+        let before = a - bounds.get(i + 1).map(|c| c.1).unwrap_or(0).min(a);
+        let after = if i == 0 { n } else { bounds[i - 1].0 }.max(b) - b;
+        let xf = cuts[i].2.min(before).min(after);
         for c in buf.iter_mut() {
-            let n = c.len() as i64;
-            let a = a.clamp(0, n) as usize;
-            let b = b.clamp(0, n) as usize;
-            if b <= a {
-                continue;
-            }
-            let xf = xf.min(a).min(c.len() - b);
             // crossfade the xf samples before the cut with the xf after it
             for k in 0..xf {
                 let g = (k as f32 + 0.5) / xf as f32;
@@ -95,7 +102,43 @@ pub fn apply_joins(p: &Project, t: &Track, buf: &mut Vec<Vec<f32>>, start: i64) 
             }
             c.drain(a..b + xf);
         }
+        spans.push((a, b + xf));
     }
+    spans.reverse();
+    spans
+}
+
+/// Peaks of a buffer that had `spans` taken out of its `len` samples, laid
+/// out where the audio sits on the timeline: the cuts come back as gaps, so
+/// the waveform after one is drawn in its place.
+fn timeline_peaks(out: &[Vec<f32>], spans: &[(usize, usize)], len: usize) -> Vec<(f32, f32)> {
+    if spans.is_empty() {
+        return crate::tiles::peaks_of(out);
+    }
+    let bucket = crate::audio::PEAK_BUCKET;
+    let mut peaks = vec![(0.0f32, 0.0f32); len.div_ceil(bucket)];
+    let mut add = |from: usize, to: usize, taken: usize| {
+        let mut i = from;
+        while i < to {
+            let k = i / bucket;
+            let e = ((k + 1) * bucket).min(to);
+            for c in out {
+                for v in &c[(i - taken).min(c.len())..(e - taken).min(c.len())] {
+                    peaks[k].0 = peaks[k].0.min(*v);
+                    peaks[k].1 = peaks[k].1.max(*v);
+                }
+            }
+            i = e;
+        }
+    };
+    let (mut at, mut taken) = (0, 0);
+    for &(a, b) in spans {
+        add(at, a, taken);
+        at = b;
+        taken += b - a;
+    }
+    add(at, len, taken);
+    peaks
 }
 
 /// Make a buffer have `n` channels: a mono buffer is copied out, a stereo one
@@ -136,8 +179,10 @@ pub struct Analysis {
     pub clicks: Vec<ClickHit>,
     /// Dropouts and digital errors the chain found, processed time.
     pub events: Vec<StageEvent>,
-    /// Processed-time start of the track and peaks of the final (leveled) audio.
+    /// Processed-time start of the track, how many samples of the timeline it
+    /// covers (cuts included), and peaks of the final (leveled) audio there.
     pub start: i64,
+    pub len: usize,
     pub peaks: Vec<(f32, f32)>,
 }
 
@@ -149,7 +194,8 @@ pub fn analyze_track(p: &Project, t: &Track, src: &SourceAudio) -> Option<Analys
     let pass = p.is_passthrough(t);
     let mut ta = render_range(src, &s.fx, chain, start, len, pass, true, true);
     let rate = src.rate;
-    apply_joins(p, t, &mut ta.out, start);
+    let covers = len;
+    let spans = apply_joins(p, t, &mut ta.out, start);
     if let Some(pre) = ta.pre.as_mut() {
         apply_joins(p, t, pre, start);
     }
@@ -195,8 +241,8 @@ pub fn analyze_track(p: &Project, t: &Track, src: &SourceAudio) -> Option<Analys
     } else {
         an.after = Some(before);
     }
-    let peaks = crate::tiles::peaks_of(&out);
-    Some(Analysis { analysis: an, clicks, events, start, peaks })
+    let peaks = timeline_peaks(&out, &spans, covers);
+    Some(Analysis { analysis: an, clicks, events, start, len: covers, peaks })
 }
 
 /// Merge events from different channels that refer to the same dropout.

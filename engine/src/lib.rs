@@ -10,6 +10,7 @@ pub mod checksums;
 pub mod cuts;
 pub mod dsp;
 pub mod export;
+pub mod export_names;
 pub mod flac_write;
 pub mod info_file;
 pub mod level;

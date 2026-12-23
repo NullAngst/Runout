@@ -66,8 +66,10 @@ fn credit(v: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// Text for inside a quoted search term. A quote would end the term early and
+/// a backslash would escape the quote that ends it.
 fn quote(x: &str) -> String {
-    x.replace('"', "")
+    x.replace(['"', '\\'], "")
 }
 
 /// Search releases. `format` (the medium's MusicBrainz format: Vinyl,

@@ -1,5 +1,5 @@
 # Builds the AppImage and attaches it to an existing release, with the
-# release notes taken from that version's entry in changes.md.
+# release notes taken from that version's entry in CHANGELOG.md.
 # Run it by hand: Actions > Build AppImage > Run workflow > pick the release
 # tag under "Use workflow from". It never runs on a push or a tag push.
 name: Build AppImage
@@ -66,12 +66,12 @@ jobs:
       - name: Smoke test (vinyl, tape and digital chains on generated signals)
         run: cargo run --release -p runout -- --self-test
 
-      - name: Release notes from changes.md
-        # the newest entry: from the first dated line up to the next one
+      - name: Release notes from CHANGELOG.md
+        # the newest entry: from the first dated heading up to the next one
         run: |
-          awk '/^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9] - /{n++} n==1' changes.md > "$RUNNER_TEMP/notes.md"
+          awk '/^## [0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9] - /{n++} n==1' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
-            printf 'changes.md has no dated entry to use as release notes.\n' >&2
+            printf 'CHANGELOG.md has no dated entry to use as release notes.\n' >&2
             exit 1
           fi
           cat "$RUNNER_TEMP/notes.md"

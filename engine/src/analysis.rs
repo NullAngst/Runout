@@ -166,7 +166,9 @@ impl TapeAnalysis {
             if let Some(n) = n {
                 std::fs::create_dir_all(&dir).map_err(|e| Error::Io(e.to_string()))?;
                 let p = dir.join(n);
-                if !p.exists() {
+                // the name is a hash of the contents, so a file of the right
+                // size is the right file; a short one was cut off mid-write
+                if std::fs::metadata(&p).map(|m| m.len() != bytes.len() as u64).unwrap_or(true) {
                     std::fs::write(&p, bytes).map_err(|e| Error::Io(format!("{}: {e}", p.display())))?;
                 }
             }

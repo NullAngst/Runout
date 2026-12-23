@@ -7,6 +7,7 @@ use crate::ops;
 use crate::presets::{self, Preset};
 use crate::project::{self, Project, SourceKind};
 use crate::{auto, media, Result};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -73,9 +74,9 @@ pub fn apply_options(p: &mut Project, opts: &BatchOptions) {
     if opts.album_mode {
         p.chain.level.mode = LevelMode::Album;
     }
-    if opts.no_level || !opts.level {
-        p.chain.level.enabled = false;
-    }
+    // asked for by name, so it also goes on for a medium or a preset that
+    // comes with leveling off
+    p.chain.level.enabled = opts.level && !opts.no_level;
     p.fades.enabled = opts.fades;
     if let Some(b) = opts.bit_depth {
         p.export.bit_depth = if b >= 24 { 24 } else { 16 };
@@ -91,6 +92,29 @@ pub fn apply_options(p: &mut Project, opts: &BatchOptions) {
     }
 }
 
+/// Where each album of one run over several went. Untagged folders would all
+/// land in one "Unknown Album", and two rips of the same record carry the same
+/// tags, each written over the last.
+#[derive(Default)]
+pub struct Claimed(HashMap<PathBuf, PathBuf>);
+
+impl Claimed {
+    /// Take this project's album folder for `from`, or say who has it already.
+    /// An album with no name takes the name of its folder.
+    pub fn claim(&mut self, p: &mut Project, from: &Path) -> Result<()> {
+        if p.album.album.trim().is_empty() {
+            let full = std::fs::canonicalize(from).unwrap_or_else(|_| from.to_path_buf());
+            p.album.album = full.file_name().unwrap_or_default().to_string_lossy().to_string();
+        }
+        let dir = export::album_dir(p);
+        if let Some(other) = self.0.get(&dir) {
+            return Err(crate::Error::Project(format!("{} already went to {} in this run, under the same artist and album name. Export this one by itself with another album name.", other.display(), dir.display())));
+        }
+        self.0.insert(dir, from.to_path_buf());
+        Ok(())
+    }
+}
+
 /// Folder in, finished album out.
 pub fn process_folder(dir: &Path, opts: &BatchOptions, preset: Option<&Preset>, progress: &(dyn Fn(f32, String) + Sync), cancel: &AtomicBool) -> Result<ExportResult> {
     let (mut p, sources) = folder_project(dir, opts, preset, &|m| progress(0.0, m))?;
@@ -99,9 +123,9 @@ pub fn process_folder(dir: &Path, opts: &BatchOptions, preset: Option<&Preset>, 
 
 /// Subfolders of `root` that hold audio (directly or in disc subfolders).
 pub fn album_folders(root: &Path) -> Vec<std::path::PathBuf> {
-    let has_audio = |d: &Path| std::fs::read_dir(d).map(|rd| rd.filter_map(|e| e.ok()).any(|e| project::is_audio(&e.path()))).unwrap_or(false);
+    let has_audio = |d: &Path| std::fs::read_dir(d).map(|rd| rd.filter_map(|e| e.ok()).any(|e| project::is_audio(&e.path()) && !project::is_hidden(&e.path()))).unwrap_or(false);
     let mut subs: Vec<std::path::PathBuf> = std::fs::read_dir(root)
-        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|d| d.is_dir()).collect())
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|d| d.is_dir() && !project::is_hidden(d)).collect())
         .unwrap_or_default();
     subs.sort_by(|a, b| project::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
     subs.into_iter()

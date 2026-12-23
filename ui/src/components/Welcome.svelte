@@ -3,10 +3,12 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import { api } from '../lib/api';
   import { ui, fail, setView } from '../lib/store.svelte';
-  import { openProject } from '../lib/actions';
+  import { openProject, recover, dismissRecovery } from '../lib/actions';
   import MediumPicker from './MediumPicker.svelte';
 
-  const today = new Date().toISOString().slice(0, 10);
+  // the date here, not in Greenwich
+  const now = new Date();
+  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
   let name = $state(`Record ${today}`);
   let parent = $state<string | null>(null);
   const rec = $derived(ui.info?.recovery ?? null);
@@ -33,17 +35,6 @@
     const d = await open({ directory: true, defaultPath: ui.info?.projects_root });
     if (d) parent = String(d);
   }
-  async function restore(autosave: boolean) {
-    if (!rec?.project) return;
-    if (rec.capture) (window as any).__runoutRecover = { path: rec.capture, name: rec.capture_name };
-    try { await api.projectOpen(rec.project, autosave); } catch (e) { fail(e); }
-    await api.recoveryDismiss();
-    if (ui.info) ui.info.recovery = null;
-  }
-  async function dismiss() {
-    await api.recoveryDismiss();
-    if (ui.info) ui.info.recovery = null;
-  }
 </script>
 
 <div class="welcome">
@@ -57,9 +48,9 @@
         {#if rec.project}<p class="small">Project: <span class="mono">{rec.project}</span>{rec.autosave_newer ? ' (an autosave is newer than the last save)' : ''}</p>{/if}
         {#if rec.capture}<p class="small">A capture was in progress: <span class="mono">{rec.capture}</span>. It can be recovered up to the last second written.</p>{/if}
         <div class="row">
-          {#if rec.project && rec.autosave_newer}<button class="primary" onclick={() => restore(true)}>Restore autosave{rec.capture ? ' and capture' : ''}</button>{/if}
-          {#if rec.project}<button onclick={() => restore(false)}>Open last save{rec.capture ? ' and recover capture' : ''}</button>{/if}
-          <button class="ghost" onclick={dismiss}>Dismiss</button>
+          {#if rec.project && rec.autosave_newer}<button class="primary" onclick={() => recover(true)}>Restore autosave{rec.capture ? ' and capture' : ''}</button>{/if}
+          {#if rec.project}<button onclick={() => recover(false)}>Open last save{rec.capture ? ' and recover capture' : ''}</button>{/if}
+          <button class="ghost" onclick={dismissRecovery}>Dismiss</button>
         </div>
       </div>
     {/if}

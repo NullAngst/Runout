@@ -513,8 +513,9 @@ impl WavWriter {
     pub fn flush_header(&mut self) -> Result<()> {
         let io = |e: std::io::Error| Error::Io(e.to_string());
         self.f.flush().map_err(io)?;
-        let riff = (DATA_AT - 8 + self.data_bytes).min(u32::MAX as u64) as u32;
-        let data = self.data_bytes.min(u32::MAX as u64 - DATA_AT) as u32;
+        // the byte that pads an odd data chunk counts toward the RIFF size
+        let riff = (DATA_AT - 8 + self.data_bytes + (self.data_bytes & 1)).min(u32::MAX as u64) as u32;
+        let data = self.data_bytes.min(u32::MAX as u64 - (DATA_AT - 8)) as u32;
         let file = self.f.get_mut();
         file.seek(SeekFrom::Start(4)).map_err(io)?;
         file.write_all(&riff.to_le_bytes()).map_err(io)?;
@@ -532,7 +533,7 @@ impl WavWriter {
         }
         self.flush_header()?;
         let frames = self.frames();
-        if DATA_AT - 8 + self.data_bytes > u32::MAX as u64 {
+        if DATA_AT - 8 + self.data_bytes + (self.data_bytes & 1) > u32::MAX as u64 {
             let file = self.f.get_mut();
             upgrade_rf64(file, self.data_bytes, frames).map_err(io)?;
         }
@@ -585,26 +586,15 @@ pub fn verify_bit_perfect(path: &Path) -> Result<BitPerfect> {
     let bits = if a.bits <= 16 { 16 } else { 24 };
     let step = a.rate as usize * 10;
     let mut low = 0u64;
-    let mut errors = Vec::new();
     let mut f = 0;
     while f < a.frames {
         let e = (f + step).min(a.frames);
         if bits > 16 {
             low += low_bits_nonzero(&a.read_int_interleaved(f, e, bits)) as u64;
         }
-        // a little overlap so a run across a block edge is still seen whole
-        let lead = 512.min(f);
-        for c in 0..a.channels {
-            let x = a.read_channel(c, (f - lead) as i64, e as i64);
-            for ev in crate::dsp::dropout::find_errors(&x, a.rate, 4, 10.0) {
-                if ev.pos >= lead {
-                    errors.push(((f - lead + ev.pos) as f64 / a.rate as f64, ev.len as f64 * 1000.0 / a.rate as f64));
-                }
-            }
-        }
         f = e;
     }
-    errors.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    let mut errors: Vec<(f64, f64)> = crate::auto::digital_errors(&a, 4, 10.0).iter().map(|ev| (ev.pos as f64 / a.rate as f64, ev.len as f64 * 1000.0 / a.rate as f64)).collect();
     errors.dedup_by(|x, y| (x.0 - y.0).abs() < 1e-3);
     Ok(BitPerfect { rate: a.rate, channels: a.channels, bits: a.bits, seconds: a.duration(), low_bits_nonzero: if bits > 16 { Some(low) } else { None }, errors })
 }
@@ -646,14 +636,19 @@ pub fn shrink_to_16(path: &Path) -> Result<bool> {
 /// Fix the RIFF and data chunk sizes of a WAV whose writer died before
 /// finalizing (a crash mid-capture). A capture that got past 4 GB is turned
 /// into RF64 through its reserved JUNK chunk. Returns true if the header was
-/// changed.
+/// changed. A file that is already RF64 was closed properly: only `finish`
+/// writes that header, after the audio.
 pub fn repair_wav_header(path: &Path) -> Result<bool> {
     use std::io::Read;
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| Error::Io(e.to_string()))?;
     let len = f.metadata().map_err(|e| Error::Io(e.to_string()))?.len();
     {
         let mut h = [0u8; 48];
-        if f.read_exact(&mut h).is_ok() && &h[0..4] == b"RIFF" && &h[12..16] == b"JUNK" && len > u32::MAX as u64 {
+        let whole = f.read_exact(&mut h).is_ok();
+        if whole && &h[0..4] == b"RF64" && &h[8..12] == b"WAVE" && wav_info(path).is_some() {
+            return Ok(false);
+        }
+        if whole && &h[0..4] == b"RIFF" && &h[12..16] == b"JUNK" && len > u32::MAX as u64 {
             if let Some(w) = wav_info(path) {
                 let width = (w.bits as u64).div_ceil(8) * w.channels.max(1) as u64;
                 let mut data = len - w.data_off;
@@ -683,7 +678,7 @@ pub fn repair_wav_header(path: &Path) -> Result<bool> {
             let mut data_len = len - data_start;
             data_len -= data_len % block_align.max(1);
             let data_len = data_len.min(u32::MAX as u64 - data_start);
-            let riff = (data_start + data_len - 8) as u32;
+            let riff = (data_start + data_len + (data_len & 1) - 8) as u32;
             let old_data = size as u64;
             if old_data == data_len && u32::from_le_bytes([head[4], head[5], head[6], head[7]]) == riff {
                 return Ok(false);

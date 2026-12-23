@@ -1,9 +1,9 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { ask } from '@tauri-apps/plugin-dialog';
   import { api, type Tick } from './lib/api';
-  import { ui, fail, toast, setView, fit, flushNow, run, selectedTrack, applyTheme, loadMedia, family, isTape } from './lib/store.svelte';
+  import { ui, fail, toast, setView, fit, flushNow, run, selectedTrack, applyTheme, loadMedia, family, overlayKinds } from './lib/store.svelte';
   import * as act from './lib/actions';
   import Timeline from './components/Timeline.svelte';
   import TrackList from './components/TrackList.svelte';
@@ -27,18 +27,13 @@
 
   let timeline: Timeline | undefined = $state();
   const hasProject = $derived(!!ui.view?.dir);
-  const fam = $derived(family());
-  // overlays that mean something for this medium
-  const overlayChoices = $derived.by((): [OverlayKind, string, string][] => {
-    if (fam === 'digital') return [['errors', 'Errors', 'Digital errors: repaired runs, and longer ones flagged (bright)']];
-    if (isTape(fam) || fam === 'generic')
-      return [
-        ['speed', 'Speed', 'Speed curve from the wow reference: up is fast. Needs Analyze with Wow on.'],
-        ['azimuth', 'Azimuth', 'Right channel time offset against the left, over time. Needs Analyze with Azimuth on.'],
-        ['dropouts', 'Dropouts', 'Dropout map: repaired dips, and ones too long to repair (bright)'],
-      ];
-    return [];
-  });
+  const overlayText: Record<OverlayKind, [string, string]> = {
+    speed: ['Speed', 'Speed curve from the wow reference: up is fast. Needs Analyze with Wow on.'],
+    azimuth: ['Azimuth', 'Right channel time offset against the left, over time. Needs Analyze with Azimuth on.'],
+    dropouts: ['Dropouts', 'Dropout map: repaired dips, and ones too long to repair (bright)'],
+    errors: ['Errors', 'Digital errors: repaired runs, and longer ones flagged (bright)'],
+  };
+  const overlayChoices = $derived(overlayKinds(family()));
 
   // startup and backend events
   $effect(() => {
@@ -60,11 +55,7 @@
       listen<{ job: string; frac: number; msg: string }>('progress', (e) => { ui.job = e.payload; ui.status = e.payload.msg; }),
       listen<{ job: string; ok: boolean; data: any; error?: string }>('job', (e) => {
         act.onJob(e.payload.job, e.payload.ok, e.payload.data, e.payload.error);
-        const rc = (window as any).__runoutRecover;
-        if (e.payload.job === 'open' && e.payload.ok && rc) {
-          (window as any).__runoutRecover = null;
-          run(() => api.recoverCapture(rc.path, rc.name), 'Capture recovered.');
-        }
+        if (e.payload.job === 'open') act.finishRecovery(e.payload.ok);
       }),
     ];
     const win = getCurrentWindow();
@@ -75,15 +66,20 @@
         toast('Stop the recording before closing.', true);
         return;
       }
-      if (ui.view?.dirty && ui.view.dir) {
-        const yes = await ask('Save changes to this project before closing?', { title: 'Runout', kind: 'warning', okLabel: 'Save', cancelLabel: "Don't save" });
-        if (yes) await api.projectSave().catch(fail);
-      }
+      if (!(await act.settle('Save changes to this project before closing?'))) ev.preventDefault();
     });
     return () => {
       offs.forEach((p) => p.then((f) => f()));
       close.then((f) => f());
     };
+  });
+
+  // A level check ends by itself after 20 s and a capture at the run-out,
+  // whichever step is open by then.
+  const captureEnded = $derived(ui.tick.capture.active && ui.tick.capture.finished);
+  $effect(() => {
+    // untracked: collecting it changes the project, which would run this again
+    if (captureEnded) untrack(() => act.stopCapture());
   });
 
   // window title
@@ -131,8 +127,8 @@
     }
     switch (k) {
       case ' ':
-        if (e.shiftKey) ui.captureCmd = 'stop';
-        else act.togglePlay();
+        if (!e.shiftKey) act.togglePlay();
+        else if (ui.tick.capture.active) act.stopCapture();
         return handled();
       case '1': case '2': case '3': case '4': case '5': ui.step = parseInt(k) - 1; return handled();
       case 'm': case 'M': act.markBoundary(); return handled();
@@ -202,8 +198,8 @@
           </div>
           {#if overlayChoices.length}
             <div class="row seg">
-              {#each overlayChoices as [k, lab, tip]}
-                <button class:on={ui.overlays[k]} onclick={() => (ui.overlays[k] = !ui.overlays[k])} title={tip}>{lab}</button>
+              {#each overlayChoices as k (k)}
+                <button class:on={ui.overlays[k]} onclick={() => (ui.overlays[k] = !ui.overlays[k])} title={overlayText[k][1]}>{overlayText[k][0]}</button>
               {/each}
             </div>
           {/if}

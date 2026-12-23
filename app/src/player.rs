@@ -149,6 +149,7 @@ struct Feeder {
     meter_out: Option<ebur128::EbuR128>,
     meter_pre: Option<ebur128::EbuR128>,
     meter_rate: u32,
+    meter_chs: u32,
     timeline_end: f64,
     ended: bool,
     /// The last block scheduled ended exactly at the loop end, so the next one
@@ -159,6 +160,8 @@ struct Feeder {
 
 /// How far ahead of the device we keep audio requested, in playback seconds.
 const AHEAD_S: f64 = 3.0;
+/// Rendered blocks kept for the next pass of a loop.
+const KEEP_BLOCKS: usize = 64;
 /// Hard cap on items scheduled per pass, so a bad loop range can never spin
 /// the feeder thread.
 const MAX_SCHEDULE_PER_PASS: usize = 512;
@@ -185,6 +188,7 @@ impl Feeder {
             meter_out: None,
             meter_pre: None,
             meter_rate: 0,
+            meter_chs: 0,
             timeline_end: 0.0,
             ended: false,
             wrap: false,
@@ -202,12 +206,7 @@ impl Feeder {
                 self.handle(c);
             }
             while let Ok((k, b)) = self.res_rx.try_recv() {
-                self.pending.remove(&k);
-                if let Some(b) = b {
-                    if self.ctx.as_ref().map(|c| c.gen == k.gen).unwrap_or(false) {
-                        self.ready.insert(k, Arc::new(b));
-                    }
-                }
+                self.rendered(k, b);
             }
             if self.sh.playing.load(Ordering::Relaxed) {
                 self.schedule();
@@ -222,6 +221,33 @@ impl Feeder {
                     self.sh.set_pos(self.timeline_end);
                 }
             }
+        }
+    }
+
+    /// A worker finished a block. One that could not be rendered (a side whose
+    /// file is missing) plays as silence: playback waits for every block it
+    /// queued, so one that never came would hold it there for good.
+    fn rendered(&mut self, k: Key, b: Option<render::Block>) {
+        self.pending.remove(&k);
+        if self.ctx.as_ref().map(|c| c.gen == k.gen).unwrap_or(false) {
+            let b = b.unwrap_or_else(|| {
+                let quiet = vec![vec![0.0; k.len]];
+                render::Block { pre: quiet.clone(), out: quiet.clone(), removed: quiet }
+            });
+            self.ready.insert(k, Arc::new(b));
+        }
+    }
+
+    /// Drop a block that has played, unless a loop will want it again. Blocks
+    /// still waiting in the queue always stay: they are only asked for once,
+    /// when they are queued, so playback would wait forever for a dropped one.
+    fn played(&mut self, key: &Key) {
+        let queued: std::collections::HashSet<Key> = self.queue.iter().filter_map(|i| if let Item::Block { key, .. } = i { Some(*key) } else { None }).collect();
+        if self.loop_range.is_none() && !queued.contains(key) {
+            self.ready.remove(key);
+        }
+        if self.ready.len() > KEEP_BLOCKS {
+            self.ready.retain(|k, _| queued.contains(k));
         }
     }
 
@@ -330,6 +356,19 @@ impl Feeder {
         s
     }
 
+    /// Where playback really goes on from `g`: past any cut it falls in, and
+    /// back to the loop start when that cut runs over the loop end.
+    fn past_cuts(&self, ctx: &RenderCtx, mut g: f64) -> f64 {
+        let cut_at = |g: f64| ctx.skips.iter().copied().find(|(a, b)| g >= *a - 1e-9 && g < *b);
+        if let Some((ca, cb)) = cut_at(g) {
+            match self.loop_range {
+                Some((la, lb)) if g < lb && cb >= lb && la < ca => g = cut_at(la).map(|c| c.1).unwrap_or(la),
+                _ => g = cb,
+            }
+        }
+        g
+    }
+
     /// Queue blocks so about AHEAD_S seconds of playback are requested ahead
     /// of the device.
     fn schedule(&mut self) {
@@ -348,10 +387,7 @@ impl Feeder {
                     g = a;
                 }
             }
-            // inside a cut: carry on from its end
-            if let Some(&(_, b)) = ctx.skips.iter().find(|(a, b)| g >= *a - 1e-9 && g < *b) {
-                g = b;
-            }
+            g = self.past_cuts(&ctx, g);
             if g >= self.timeline_end - 1e-6 {
                 self.ended = true;
                 break;
@@ -428,7 +464,10 @@ impl Feeder {
                 return true;
             }
             if self.sh.ring.len() > 0 {
-                return false; // let the old rate drain first
+                // Let the old rate drain first. The ring runs dry on purpose
+                // here, so the callback must not take it for falling behind.
+                self.sh.grace.store(true, Ordering::Relaxed);
+                return false;
             }
         }
         self.stream = None;
@@ -503,14 +542,7 @@ impl Feeder {
                     if self.offset >= key.len {
                         self.queue.pop_front();
                         self.offset = 0;
-                        // keep blocks inside the loop for the next pass
-                        let keep = self.loop_range.is_some();
-                        if !keep {
-                            self.ready.remove(&key);
-                        }
-                        if self.ready.len() > 64 {
-                            self.ready.clear();
-                        }
+                        self.played(&key);
                     }
                 }
             }
@@ -519,10 +551,13 @@ impl Feeder {
 
     fn meter(&mut self, b: &render::Block, from: usize, to: usize, rate: u32) {
         let chs = b.out.len() as u32;
-        if self.meter_out.is_none() || self.meter_rate != rate {
+        // a meter only takes the channel count it was made for, and panics on
+        // any other: a mono side after a stereo one needs a new meter
+        if self.meter_out.is_none() || self.meter_rate != rate || self.meter_chs != chs {
             self.meter_out = runout_engine::dsp::loudness::meter(chs, rate);
             self.meter_pre = runout_engine::dsp::loudness::meter(chs, rate);
             self.meter_rate = rate;
+            self.meter_chs = chs;
         }
         if let (Some(mo), Some(mp)) = (self.meter_out.as_mut(), self.meter_pre.as_mut()) {
             runout_engine::dsp::loudness::feed(mo, &b.out, from, to);
@@ -792,6 +827,92 @@ mod tests {
         f.restart(11.0);
         f.schedule();
         assert!(globals(&f)[0] >= 12.0 - 1e-6);
+    }
+
+    fn block(chs: usize, len: usize) -> render::Block {
+        let v = vec![vec![0.1; len]; chs];
+        render::Block { pre: v.clone(), out: v.clone(), removed: v }
+    }
+
+    /// Play the queue the way feed() does, without a device: every block has
+    /// to be there when its turn comes. Returns the seconds played.
+    fn play(f: &mut Feeder, secs: f64) -> f64 {
+        let mut done = 0.0;
+        while done < secs {
+            f.schedule();
+            let asked: Vec<Key> = f.pending.keys().copied().collect();
+            for k in asked {
+                f.rendered(k, Some(block(1, 1)));
+            }
+            match f.queue.front() {
+                Some(Item::Block { key, rate, .. }) => {
+                    let (key, rate) = (*key, *rate);
+                    if !f.ready.contains_key(&key) {
+                        return done;
+                    }
+                    f.queue.pop_front();
+                    f.played(&key);
+                    done += key.len as f64 / rate as f64;
+                }
+                _ => return done,
+            }
+        }
+        done
+    }
+
+    #[test]
+    fn a_loop_longer_than_a_minute_keeps_playing() {
+        let mut f = feeder();
+        f.handle(Cmd::Loop(Some((100.0, 300.0))));
+        f.restart(100.0);
+        assert!(play(&mut f, 500.0) >= 500.0, "playback got stuck waiting for a block it had thrown away");
+        assert!(f.ready.len() <= KEEP_BLOCKS + 8);
+    }
+
+    #[test]
+    fn switching_a_short_loop_off_keeps_playing() {
+        let mut f = feeder();
+        f.handle(Cmd::Loop(Some((10.0, 10.5))));
+        f.restart(10.0);
+        assert!(play(&mut f, 2.0) >= 2.0);
+        f.handle(Cmd::Loop(None));
+        assert!(play(&mut f, 20.0) >= 20.0, "stuck after the loop went off");
+    }
+
+    #[test]
+    fn a_side_that_cannot_be_rendered_plays_as_silence() {
+        let mut f = feeder();
+        f.restart(0.0);
+        f.schedule();
+        let k = *f.pending.keys().next().unwrap();
+        f.rendered(k, None);
+        assert_eq!(f.ready[&k].out[0].len(), k.len);
+        assert!(!f.pending.contains_key(&k));
+    }
+
+    #[test]
+    fn a_mono_side_after_a_stereo_one_meters() {
+        let mut f = feeder();
+        for chs in [2, 1, 2] {
+            f.meter(&block(chs, 4800), 0, 4800, 48000);
+        }
+    }
+
+    #[test]
+    fn a_cut_over_the_loop_end_still_loops() {
+        let mut f = feeder();
+        let layout = f.ctx.as_ref().unwrap().layout.clone();
+        f.handle(Cmd::Update(Arc::new(RenderCtx { project: Project::default(), audio: HashMap::new(), layout: layout.clone(), skips: vec![(19.0, 21.0)], gen: 2 })));
+        f.handle(Cmd::Loop(Some((10.0, 20.0))));
+        f.restart(18.0);
+        f.schedule();
+        let g = globals(&f);
+        assert!(g.iter().all(|&t| t < 19.0) && g.iter().any(|&t| (t - 10.0).abs() < 1e-9), "ran out of the loop: {g:?}");
+        // a loop that was cut out whole has nothing left to loop over
+        f.handle(Cmd::Update(Arc::new(RenderCtx { project: Project::default(), audio: HashMap::new(), layout, skips: vec![(10.0, 20.0)], gen: 3 })));
+        f.restart(10.0);
+        f.schedule();
+        assert!(globals(&f).iter().all(|&t| t >= 20.0 - 1e-6));
     }
 
     #[test]

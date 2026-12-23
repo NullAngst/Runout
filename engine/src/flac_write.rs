@@ -31,6 +31,15 @@ pub const BLOCK_SIZE: usize = 4096;
 const BATCH: usize = 64;
 /// "fLaC", the STREAMINFO header and its 34 bytes.
 const HEAD_BYTES: usize = 4 + 4 + 34;
+/// The 20-bit sample rate starts here, after the block and frame sizes.
+const RATE_AT: usize = 4 + 4 + 10;
+/// flacenc refuses to work above this rate.
+const FLACENC_MAX_RATE: u32 = 96_000;
+/// Highest rate FLAC itself has room for.
+const FLAC_MAX_RATE: u32 = (1 << 20) - 1;
+/// A rate no FLAC frame header has a code for. flacenc then leaves the rate
+/// out of the frame headers, which tells a decoder to take it from STREAMINFO.
+const STAND_IN_RATE: u32 = 95_999;
 
 fn enc_err<E: std::fmt::Debug>(e: E) -> Error {
     Error::Encode(format!("{e:?}"))
@@ -106,8 +115,14 @@ pub fn encode_flac_counted(path: &Path, samples: &[i32], channels: usize, bits: 
     let cfg = config()?;
     let simple = simple_config()?;
     let plain = verbatim_config()?;
-    let mut src = MemSource::from_samples(samples, channels, bits as usize, rate as usize);
-    let info = StreamInfo::new(rate as usize, channels, bits as usize).map_err(enc_err)?;
+    if rate == 0 || rate > FLAC_MAX_RATE {
+        return Err(Error::Encode(format!("FLAC cannot hold a sample rate of {rate} Hz")));
+    }
+    // 176.4 and 192 kHz go through under a stand-in rate, and the real one is
+    // put into STREAMINFO at the end
+    let enc_rate = if rate > FLACENC_MAX_RATE { STAND_IN_RATE } else { rate };
+    let mut src = MemSource::from_samples(samples, channels, bits as usize, enc_rate as usize);
+    let info = StreamInfo::new(enc_rate as usize, channels, bits as usize).map_err(enc_err)?;
     let mut ctx = Context::new(bits as usize, channels);
     let file = std::fs::File::create(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
     let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
@@ -174,14 +189,19 @@ pub fn encode_flac_counted(path: &Path, samples: &[i32], channels: usize, bits: 
     let head = Stream::with_stream_info(si);
     let mut sink = flacenc::bitsink::ByteSink::new();
     head.write(&mut sink).map_err(enc_err)?;
-    let head = sink.as_slice();
+    let mut head = sink.as_slice().to_vec();
     if head.len() != HEAD_BYTES {
         return Err(Error::Encode(format!("STREAMINFO came out {} bytes, expected {HEAD_BYTES}", head.len())));
+    }
+    if enc_rate != rate {
+        head[RATE_AT] = (rate >> 12) as u8;
+        head[RATE_AT + 1] = (rate >> 4) as u8;
+        head[RATE_AT + 2] = (head[RATE_AT + 2] & 0x0f) | ((rate & 0x0f) << 4) as u8;
     }
     out.flush().map_err(|e| Error::Io(e.to_string()))?;
     let mut file = out.into_inner().map_err(|e| Error::Io(e.to_string()))?;
     file.seek(SeekFrom::Start(0)).map_err(|e| Error::Io(e.to_string()))?;
-    file.write_all(head).map_err(|e| Error::Io(e.to_string()))?;
+    file.write_all(&head).map_err(|e| Error::Io(e.to_string()))?;
     file.sync_all().map_err(|e| Error::Io(e.to_string()))?;
     Ok(w)
 }

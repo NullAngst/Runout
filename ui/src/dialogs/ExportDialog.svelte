@@ -21,12 +21,35 @@
         : [['album', 'Title'], ['artist', 'Who'], ['year', 'Date'], ['genre', 'Genre']],
   );
 
-  async function go() {
+  /** Put what this dialog edits into the project as it is now, which can have
+   * moved on since the dialog opened. */
+  async function put() {
     await flushNow();
+    const cur = clone(ui.view!.project);
+    cur.album = clone(p.album);
+    for (const t of cur.tracks) {
+      const x = p.tracks.find((x) => x.id === t.id);
+      if (x) [t.title, t.number, t.file_name] = [x.title, x.number, x.file_name];
+    }
+    setView(await api.projectSet(cur, 'Export details'));
+  }
+
+  async function go() {
     try {
-      setView(await api.projectSet(p, 'Export details'));
+      await put();
       ui.dialog = null;
       await api.exportRun();
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  async function lookup() {
+    try {
+      // what is typed so far is what the lookup searches for
+      await put();
+      ui.dialogData = { fromExport: true };
+      ui.dialog = 'lookup';
     } catch (e) {
       fail(e);
     }
@@ -73,7 +96,7 @@
     </div>
     <footer>
       {#if blank}<span class="attention small grow">{blank} track{blank > 1 ? 's' : ''} still need a title.</span>{/if}
-      {#if p.export.kind === 'album'}<button onclick={() => { ui.dialogData = { fromExport: true }; ui.dialog = 'lookup'; }}>Look up tracklist</button>{/if}
+      {#if p.export.kind === 'album'}<button onclick={lookup}>Look up tracklist</button>{/if}
       <button onclick={() => (ui.dialog = null)}>Cancel</button>
       <button class="primary" disabled={blank > 0} onclick={go}>Export</button>
     </footer>

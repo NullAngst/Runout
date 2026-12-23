@@ -14,6 +14,30 @@ pub const DEFAULT_XFADE_MS: f32 = 20.0;
 /// Shortest cut taken, seconds.
 pub const MIN_CUT_S: f64 = 0.002;
 
+/// Sort a track's cuts and merge the ones that touch or overlap. Every cut is
+/// taken out on its own, so two over the same stretch would take it out twice
+/// and eat into the audio after them.
+pub fn merge(joins: &mut Vec<Join>) {
+    joins.sort_by(|x, y| x.start_s.partial_cmp(&y.start_s).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out: Vec<Join> = Vec::with_capacity(joins.len());
+    for j in joins.drain(..) {
+        match out.last_mut() {
+            Some(l) if j.start_s <= l.end_s => {
+                l.end_s = l.end_s.max(j.end_s);
+                l.xfade_ms = l.xfade_ms.max(j.xfade_ms);
+            }
+            _ => out.push(j),
+        }
+    }
+    *joins = out;
+}
+
+/// Do these cuts leave nothing of a track running [start_s, end_s)?
+fn takes_all(joins: &[Join], start_s: f64, end_s: f64) -> bool {
+    let cut: f64 = joins.iter().map(|j| (j.end_s.min(end_s) - j.start_s.max(start_s)).max(0.0)).sum();
+    end_s - start_s - cut < MIN_CUT_S
+}
+
 /// Cut [start_s, end_s) out of every track on `source_id` it touches. A cut
 /// that overlaps one already there merges with it. Returns the number of
 /// tracks changed.
@@ -29,22 +53,14 @@ pub fn add(p: &mut Project, source_id: u64, start_s: f64, end_s: f64, xfade_ms: 
         if hi - lo < MIN_CUT_S {
             continue;
         }
-        if lo <= t.start_s + 1e-9 && hi >= t.end_s - 1e-9 {
+        let mut joins = t.joins.clone();
+        joins.push(Join { start_s: lo, end_s: hi, xfade_ms });
+        merge(&mut joins);
+        // on its own or together with the cuts already there
+        if takes_all(&joins, t.start_s, t.end_s) {
             return Err(Error::Project("that would cut a whole track: delete the track instead".into()));
         }
-        let mut j = Join { start_s: lo, end_s: hi, xfade_ms };
-        // merge with any cut it touches
-        t.joins.retain(|o| {
-            let touch = o.start_s <= j.end_s && o.end_s >= j.start_s;
-            if touch {
-                j.start_s = j.start_s.min(o.start_s);
-                j.end_s = j.end_s.max(o.end_s);
-                j.xfade_ms = j.xfade_ms.max(o.xfade_ms);
-            }
-            !touch
-        });
-        t.joins.push(j);
-        t.joins.sort_by(|x, y| x.start_s.partial_cmp(&y.start_s).unwrap_or(std::cmp::Ordering::Equal));
+        t.joins = joins;
         t.analysis = None;
         changed += 1;
     }
@@ -82,6 +98,17 @@ pub fn split_joins(joins: &[Join], at_s: f64) -> (Vec<Join>, Vec<Join>) {
     (before, after)
 }
 
+/// The parts of these cuts that fall inside [start_s, end_s).
+pub fn within(joins: &[Join], start_s: f64, end_s: f64) -> Vec<Join> {
+    let mut v: Vec<Join> = joins
+        .iter()
+        .map(|j| Join { start_s: j.start_s.max(start_s), end_s: j.end_s.min(end_s), xfade_ms: j.xfade_ms })
+        .filter(|j| j.end_s - j.start_s >= MIN_CUT_S)
+        .collect();
+    merge(&mut v);
+    v
+}
+
 /// Every cut on the shared timeline, in global seconds, sorted and merged:
 /// what playback skips.
 pub fn skips(p: &Project) -> Vec<(f64, f64)> {
@@ -110,7 +137,18 @@ pub fn skips(p: &Project) -> Vec<(f64, f64)> {
 
 /// Seconds a track loses to its cuts.
 pub fn cut_seconds(t: &crate::project::Track) -> f64 {
-    t.joins.iter().map(|j| (j.end_s.min(t.end_s) - j.start_s.max(t.start_s)).max(0.0)).sum()
+    let mut joins = t.joins.clone();
+    merge(&mut joins);
+    joins.iter().map(|j| (j.end_s.min(t.end_s) - j.start_s.max(t.start_s)).max(0.0)).sum()
+}
+
+/// Is anything of this track left to play once its cuts are out?
+pub fn leaves_something(p: &Project, t: &crate::project::Track) -> bool {
+    let Some(s) = p.source(t.source_id) else { return false };
+    let end = t.end_s.min(s.frames as f64 / s.rate.max(1) as f64);
+    let mut joins = t.joins.clone();
+    merge(&mut joins);
+    p.track_range(t).map(|(_, n)| n > 0).unwrap_or(false) && !takes_all(&joins, t.start_s.max(0.0), end)
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 <script lang="ts">
   // Step 1: record from the turntable, tape deck or digital source, import
   // files, or import a folder.
-  import { importFiles, importFolder } from '../lib/actions';
+  import { importFiles, importFolder, stopCapture } from '../lib/actions';
   import { api, type InputDevice, type SideNaming } from '../lib/api';
-  import { ui, run, fail, toast, setView, edit, fit, medium } from '../lib/store.svelte';
+  import { ui, run, fail, toast, edit, medium } from '../lib/store.svelte';
   import { time } from '../lib/format';
 
   const m = $derived(medium());
@@ -17,7 +17,7 @@
       case 'program': return `Program ${i + 1}`;
       case 'reel': return `Reel ${i + 1}`;
       case 'tape': return i === 0 ? 'Tape' : `Tape ${i + 1}`;
-      default: return `Side ${String.fromCharCode(65 + Math.min(25, i))}`;
+      default: return `Side ${i < 26 ? String.fromCharCode(65 + i) : i + 1}`;
     }
   }
   const stopLabel: Record<string, string> = {
@@ -37,17 +37,22 @@
   let device = $state<string | null>(null);
   let autoStop = $state(true);
   let holdS = $state(10);
-  let stopping = false;
 
   const sides = $derived((ui.view?.project.sources ?? []).filter((s) => s.kind !== 'folder'));
+  // The next side's name, until another one is typed in. These two are plain
+  // values on purpose: the project and the capture status are replaced many
+  // times a second, and an effect that reads them directly runs every time,
+  // over whatever is being typed or picked.
+  const nextName = $derived(sideName(m?.side_naming ?? 'side_ab', sides.length));
+  const path = $derived(m?.capture.path);
   let name = $state('');
   $effect(() => {
-    if (!ui.tick.capture.active) name = sideName(m?.side_naming ?? 'side_ab', sides.length);
+    name = nextName;
   });
 
   // the device list follows the medium's capture path
   $effect(() => {
-    void m?.capture.path;
+    void path;
     loadDevices();
   });
 
@@ -63,39 +68,10 @@
   const lvl = $derived(cap.level);
   const pct = (v: number) => Math.max(0, Math.min(100, ((v + 60) / 60) * 100));
 
-  async function stop() {
-    if (stopping) return;
-    stopping = true;
-    try {
-      const r = await api.captureStop();
-      if (r.level_check) {
-        const head = -r.peak_db;
-        toast(r.clipped || head < 0.5
-          ? `Level check: the loudest part hit ${r.peak_db.toFixed(1)} dBFS. Turn the input down before recording.`
-          : `Level check: peak ${r.peak_db.toFixed(1)} dBFS, so ${head.toFixed(1)} dB of headroom.`, r.clipped || head < 0.5);
-      } else if (r.view) {
-        setView(r.view);
-        fit();
-        const why = stopRule === 'tape_end' ? ', stopped at the end of the tape' : stopRule === 'digital_silence' ? ', stopped at digital silence' : ', stopped at the run-out groove';
-        toast(`${name || 'Side'} added: ${time(r.seconds)}${r.auto_stopped ? why : ''}.`);
-        if (r.bit_perfect === true) toast(`Bit-perfect: ${r.rate / 1000} kHz, ${r.bits}-bit, every sample a clean ${r.bits}-bit value.`);
-        if (r.bit_perfect === false) toast('Not bit-perfect: the low bits carry data, so something between the source and the input changed the samples. Check that nothing resamples or adjusts volume.', true);
-        for (const n of r.notes) toast(n);
-        if (r.clipped && !digital) toast('This side clipped during capture. Declip is on, but a clipped capture cannot be fully fixed. Consider recording it again lower.', true);
-      }
-    } catch (e) { fail(e); }
-    stopping = false;
-  }
-
-  // a level check ends by itself after 20 s; a capture ends at the run-out
-  $effect(() => {
-    if (cap.active && cap.finished) stop();
-  });
-
   async function record() {
     try {
       if (device) await api.selectDevice(device);
-      await api.captureStart(name.trim() || 'Side', device, autoStop && stopRule !== 'never' ? holdS : null);
+      await api.captureStart(name.trim() || 'Side', device, autoStop && stopRule !== 'never' ? holdS || 10 : null);
     } catch (e) { fail(e); }
   }
 
@@ -114,7 +90,6 @@
     ui.captureCmd = null;
     if (c === 'record' && !cap.active) record();
     else if (c === 'check' && !cap.active && !digital) check();
-    else if (c === 'stop' && cap.active) stop();
   });
 </script>
 
@@ -172,9 +147,9 @@
     </label>
   {/if}
   {#if cap.active && !cap.level_check}
-    <button class="danger" onclick={stop}>Stop recording<span class="key">Shift+Space</span></button>
+    <button class="danger" onclick={stopCapture}>Stop recording<span class="key">Shift+Space</span></button>
   {:else if cap.active}
-    <button onclick={stop}>Stop level check</button>
+    <button onclick={stopCapture}>Stop level check</button>
   {:else}
     <button class="primary" disabled={!ui.view?.dir} onclick={record} title="Record this into the project folder">Record {name}<span class="key">Ctrl+R</span></button>
   {/if}

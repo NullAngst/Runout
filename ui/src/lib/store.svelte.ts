@@ -38,12 +38,15 @@ export const ui = $state({
   /** The last status line, kept in the status bar after a job ends. */
   status: 'Ready.',
   scope: 'all' as 'all' | 'track',
-  captureCmd: null as null | 'record' | 'check' | 'stop',
+  captureCmd: null as null | 'record' | 'check',
+  /** A crash recovery under way: it ends once the project has opened. */
+  recovering: null as null | { path: string | null; name: string | null },
   /** The theme picked: system, light, dark, verdigris, kawaii-light, kawaii-dark. */
   theme: 'system',
   /** What is on screen: system resolved to light or dark. */
   shown: 'light',
-  /** Bumped on every theme switch, so the pictures drawn in Rust redraw. */
+  /** Bumped on every theme switch, and again once Rust has the new palette,
+   * so the pictures drawn there redraw in the right colors. */
   themeGen: 0,
   overlays: { speed: false, azimuth: false, dropouts: true, errors: true } as Record<OverlayKind, boolean>,
   media: null as MediaInfo | null,
@@ -73,7 +76,7 @@ export function applyTheme(theme: string, tell = true) {
   ui.shown = resolve(theme);
   document.documentElement.dataset.theme = ui.shown;
   ui.themeGen++;
-  if (tell) api.setTheme(theme, ui.shown).then((s) => { if (ui.info) ui.info.settings = s; }).catch(() => {});
+  if (tell) api.setTheme(theme, ui.shown).then((s) => { if (ui.info) ui.info.settings = s; ui.themeGen++; }).catch(() => {});
 }
 
 // System follows the desktop when it switches between light and dark.
@@ -112,6 +115,12 @@ export function family(): Family {
 }
 
 export const isTape = (f: Family) => f === 'cassette' || f === 'cartridge' || f === 'reel' || f === 'video';
+
+/** The timeline strips that mean something for a medium. */
+export function overlayKinds(f: Family): OverlayKind[] {
+  if (f === 'digital') return ['errors'];
+  return isTape(f) || f === 'generic' ? ['speed', 'azimuth', 'dropouts'] : [];
+}
 
 let toastId = 0;
 export function toast(text: string, err = false) {
@@ -175,6 +184,10 @@ async function flush() {
     if (!pending) setView(v);
   } catch (e) {
     fail(e);
+    // the window already shows an edit that never went in: go back to what
+    // the project really holds
+    pending = null;
+    await api.projectGet().then(setView).catch(() => {});
   }
 }
 
