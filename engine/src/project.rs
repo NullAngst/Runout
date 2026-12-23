@@ -535,6 +535,24 @@ impl Project {
         }
     }
 
+    /// Take every measurement (track analyses, tape curves and maps) from
+    /// `cur`. For a project that was edited in the window: it only ever shows
+    /// measurements, its copy can be older than an analysis that just ended,
+    /// and JavaScript rounds the 64-bit track keys, which marked every track
+    /// stale after any edit at all.
+    pub fn keep_measurements(&mut self, cur: &Project) {
+        for t in self.tracks.iter_mut() {
+            if let Some(c) = cur.track(t.id) {
+                t.analysis = c.analysis.clone();
+            }
+        }
+        for s in self.sources.iter_mut() {
+            if let Some(c) = cur.source(s.id) {
+                s.fx.analysis = c.fx.analysis.clone();
+            }
+        }
+    }
+
     /// Write every source's loaded analysis curves into `dir/analysis/`.
     pub fn write_analysis(&self, dir: &Path) -> Result<()> {
         for s in &self.sources {
@@ -689,6 +707,12 @@ pub fn is_audio(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).map(|e| AUDIO_EXT.contains(&e.to_ascii_lowercase().as_str())).unwrap_or(false)
 }
 
+/// Dot files are never music: the "._name.wav" notes a Mac leaves on shared
+/// drives, a trash folder, a half-written file from an export that was killed.
+pub fn is_hidden(p: &Path) -> bool {
+    p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false)
+}
+
 /// One file in a folder import, before committing.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImportItem {
@@ -728,7 +752,7 @@ pub fn plan_folder_import(dir: &Path) -> Result<Vec<ImportItem>> {
     let mut subs: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir())
+        .filter(|p| p.is_dir() && !is_hidden(p))
         // Runout's own raw-capture folder inside an exported album is not a disc
         .filter(|p| !p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("raw")).unwrap_or(false))
         .collect();
@@ -741,7 +765,7 @@ pub fn plan_folder_import(dir: &Path) -> Result<Vec<ImportItem>> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(&g)
             .map_err(|e| Error::Io(e.to_string()))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_file() && is_audio(p))
+            .filter(|p| p.is_file() && is_audio(p) && !is_hidden(p))
             .collect();
         files.sort_by(|a, b| natural_cmp(&a.file_name().unwrap_or_default().to_string_lossy(), &b.file_name().unwrap_or_default().to_string_lossy()));
         for p in files {

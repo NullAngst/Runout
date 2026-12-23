@@ -174,9 +174,55 @@ pub fn detect_azimuth(src: &SourceAudio) -> Option<f32> {
     Some((-lag / rate as f64 * 1e6) as f32)
 }
 
+/// Clip level in dBFS, if either channel clips. Each channel is checked by
+/// itself: a mix of the two hides flat tops that only one of them has. When
+/// they clip at different levels the lower one covers both.
 pub fn detect_clipping(src: &SourceAudio) -> Option<f32> {
-    let x = src.read_mono(0, src.frames as i64);
-    declick::detect_clipping(&x).map(|thr| 20.0 * thr.log10())
+    (0..src.channels)
+        .filter_map(|c| declick::detect_clipping(&src.read_channel(c, 0, src.frames as i64)))
+        .min_by(|a, b| a.total_cmp(b))
+        .map(|thr| 20.0 * thr.log10())
+}
+
+/// Digital error runs over a whole source, every channel, read in 10 s blocks
+/// so a long capture is never held in memory. Positions are source frames.
+pub fn digital_errors(src: &SourceAudio, min_run: usize, max_ms: f32) -> Vec<crate::dsp::dropout::Event> {
+    let step = (src.rate as usize * 10).max(1);
+    let ctx = (src.rate as usize / 200).max(8) + 2;
+    let mut out = Vec::new();
+    let mut f = 0usize;
+    while f < src.frames {
+        let e = (f + step).min(src.frames);
+        let lead = ctx.min(f);
+        for c in 0..src.channels {
+            let mut x = src.read_channel(c, (f - lead) as i64, e as i64);
+            // A run that starts in this block belongs to it, so read on to
+            // where the run ends and what follows it: a run cut off by the
+            // edge of the block is not seen as one at all. Past another block
+            // of the same value it is silence, not an error.
+            let mut to = e;
+            while to < src.frames.min(e + step) {
+                let last = x[x.len() - 1];
+                let more = src.read_channel(c, to as i64, (to + ctx).min(src.frames) as i64);
+                to += more.len();
+                let same = more.iter().all(|v| *v == last);
+                x.extend(more);
+                if !same {
+                    let tail = src.read_channel(c, to as i64, (to + ctx).min(src.frames) as i64);
+                    x.extend(tail);
+                    break;
+                }
+            }
+            for ev in crate::dsp::dropout::find_errors(&x, src.rate, min_run, max_ms) {
+                if ev.pos >= lead && ev.pos < lead + (e - f) {
+                    out.push(crate::dsp::dropout::Event { pos: f - lead + ev.pos, ..ev });
+                }
+            }
+        }
+        f = e;
+    }
+    out.sort_by_key(|e| e.pos);
+    out
 }
 
 /// Click density per second at a default threshold, on a 20 s sample.
@@ -358,6 +404,8 @@ pub fn split_on_silence(src: &SourceAudio, s: &SplitSettings) -> Vec<(f64, f64)>
 
 /// Snap boundaries to a list of track lengths (from a tracklist lookup): each
 /// boundary moves to the quietest point within +-6 s of where the lengths put it.
+/// Lengths that run past the end of the side (a whole album's tracklist against
+/// one side of it) are left out, so there can be fewer tracks than lengths.
 pub fn snap_to_lengths(src: &SourceAudio, first_start: f64, lengths: &[f64]) -> Vec<(f64, f64)> {
     let rate = src.rate as usize;
     let w = rate / 20;
@@ -369,7 +417,7 @@ pub fn snap_to_lengths(src: &SourceAudio, first_start: f64, lengths: &[f64]) -> 
     let mut t = first_start;
     for (i, l) in lengths.iter().enumerate() {
         t += l;
-        if i + 1 == lengths.len() {
+        if i + 1 == lengths.len() || t >= src.duration() - 1.0 {
             bounds.push((t + 1.0).min(src.duration()));
             break;
         }
@@ -385,7 +433,7 @@ pub fn snap_to_lengths(src: &SourceAudio, first_start: f64, lengths: &[f64]) -> 
         t = best.1;
         bounds.push(t);
     }
-    bounds.windows(2).map(|p| (p[0], p[1])).collect()
+    bounds.windows(2).map(|p| (p[0], p[1])).filter(|(a, b)| b > a).collect()
 }
 
 /// Something that watches a capture and says when to stop.
@@ -964,28 +1012,15 @@ pub fn analyze_media(p: &mut crate::project::Project, sid: u64, a: &SourceAudio)
     let mut enable_errors = false;
     if chain.digital {
         let er = &chain.error_repair;
-        let mut ev = Vec::new();
-        let step = a.rate as usize * 10;
-        let mut f = 0usize;
-        while f < a.frames {
-            let e = (f + step).min(a.frames);
-            let lead = 512.min(f);
-            for c in 0..a.channels {
-                let x = a.read_channel(c, (f - lead) as i64, e as i64);
-                for e in crate::dsp::dropout::find_errors(&x, a.rate, er.min_run.max(2) as usize, er.max_ms.clamp(0.1, 100.0)) {
-                    if e.pos < lead {
-                        continue;
-                    }
-                    ev.push(MapEvent {
-                        start_s: (f - lead + e.pos) as f64 / a.rate as f64,
-                        len_s: e.len as f64 / a.rate as f64,
-                        kind: if e.fix == crate::dsp::dropout::Fix::Flagged { EventKind::ErrorFlagged } else { EventKind::Error },
-                        depth_db: 0.0,
-                    });
-                }
-            }
-            f = e;
-        }
+        let mut ev: Vec<MapEvent> = digital_errors(a, er.min_run.max(2) as usize, er.max_ms.clamp(0.1, 100.0))
+            .into_iter()
+            .map(|e| MapEvent {
+                start_s: e.pos as f64 / a.rate as f64,
+                len_s: e.len as f64 / a.rate as f64,
+                kind: if e.fix == crate::dsp::dropout::Fix::Flagged { EventKind::ErrorFlagged } else { EventKind::Error },
+                depth_db: 0.0,
+            })
+            .collect();
         ev.sort_by(|x, y| x.start_s.partial_cmp(&y.start_s).unwrap());
         ev.dedup_by(|x, y| (x.start_s - y.start_s).abs() < 1e-4);
         if !ev.is_empty() {

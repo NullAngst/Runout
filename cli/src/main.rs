@@ -257,9 +257,11 @@ fn process(args: &[String]) -> Result<(), String> {
         None => None,
     };
     let mut failed = 0;
+    // one album on its own has nothing to collide with
+    let mut claimed = if jobs.len() > 1 { Some(batch::Claimed::default()) } else { None };
     for (i, job) in jobs.iter().enumerate() {
         println!("[{}/{}] {}", i + 1, jobs.len(), job.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
-        match run_job(job, &o, preset.as_ref()) {
+        match run_job(job, &o, preset.as_ref(), claimed.as_mut()) {
             Ok(r) => {
                 println!("  -> {}", r.album_dir.display());
                 for w in &r.warnings {
@@ -307,8 +309,11 @@ fn job_options(o: &Opts) -> batch::JobOptions {
     }
 }
 
-fn run_job(job: &[PathBuf], o: &Opts, preset: Option<&presets::Preset>) -> Result<export::ExportResult, String> {
+fn run_job(job: &[PathBuf], o: &Opts, preset: Option<&presets::Preset>, claimed: Option<&mut batch::Claimed>) -> Result<export::ExportResult, String> {
     let (mut p, sources): (Project, Sources) = batch::job_project(job, &job_options(o), preset, &|m| eprintln!("  {m}")).map_err(|e| e.to_string())?;
+    if let Some(c) = claimed {
+        c.claim(&mut p, &job[0]).map_err(|e| e.to_string())?;
+    }
     let cancel = AtomicBool::new(false);
     let last = std::sync::Mutex::new(String::new());
     let progress = |_f: f32, msg: String| {

@@ -399,11 +399,12 @@ pub fn overlay(segs: &[OverlaySeg], kind: Overlay, t0: f64, t1: f64, w: u32, h: 
                     if b < t0 || a > t1 {
                         continue;
                     }
-                    let x0 = ((a - t0) / dt).floor().max(0.0) as u32;
+                    // an event right on the right edge still gets its pixel
+                    let x0 = (((a - t0) / dt).floor().max(0.0) as u32).min(w - 1);
                     let x1 = (((b - t0) / dt).ceil() as u32).clamp(x0 + 1, w);
                     let flagged = matches!(e.kind, crate::analysis::EventKind::DropoutFlagged | crate::analysis::EventKind::ErrorFlagged);
                     let hh = if flagged { h as i64 } else { ((e.depth_db.max(3.0) / 30.0).min(1.0) * h as f32) as i64 };
-                    for x in x0..x1.min(w) {
+                    for x in x0..x1 {
                         for y in (h as i64 - hh.max(2))..h as i64 {
                             px(&mut img, x, y, if flagged { 255 } else { 200 });
                         }

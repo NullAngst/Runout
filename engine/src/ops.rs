@@ -227,6 +227,7 @@ pub fn merge_with_next(p: &mut Project, track_id: u64) -> bool {
         t.end_s = b.end_s;
         t.analysis = None;
         t.joins.extend(b.joins.iter().cloned());
+        crate::cuts::merge(&mut t.joins);
     }
     p.tracks.retain(|t| t.id != next);
     renumber(p);
@@ -253,6 +254,8 @@ pub fn join_across(p: &mut Project, first: u64, second: u64, gap: (f64, f64), xf
         t.analysis = None;
         t.joins.push(crate::project::Join { start_s: gap.0, end_s: gap.1, xfade_ms });
         t.joins.extend(b.joins.iter().cloned());
+        // the listener may have cut into the mute already
+        crate::cuts::merge(&mut t.joins);
     }
     p.tracks.retain(|t| t.id != second);
     renumber(p);

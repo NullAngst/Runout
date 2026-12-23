@@ -34,13 +34,22 @@ pub fn safe_name(s: &str) -> String {
             c => c,
         })
         .collect();
-    let t = t.trim().trim_matches('.').to_string();
+    let mut t = t.trim().trim_matches('.').to_string();
+    // Linux takes 255 bytes for a name. What is left covers an extension, a
+    // disc number and the temporary name a track is written under.
+    if t.len() > MAX_NAME_BYTES {
+        let end = (0..=MAX_NAME_BYTES).rev().find(|i| t.is_char_boundary(*i)).unwrap_or(0);
+        t.truncate(end);
+        t = t.trim_end().to_string();
+    }
     if t.is_empty() {
         "Untitled".into()
     } else {
         t
     }
 }
+
+const MAX_NAME_BYTES: usize = 210;
 
 /// Where an export goes:
 ///
@@ -51,7 +60,9 @@ pub fn safe_name(s: &str) -> String {
 /// - Recording: {root}/Recordings/{date} {title}/ (date from the year field,
 ///   left out when empty).
 pub fn album_dir(p: &Project) -> PathBuf {
-    let root = expand_home(&p.export.root);
+    // a cleared field means the default folder, not whatever folder the app
+    // happened to start in
+    let root = expand_home(if p.export.root.trim().is_empty() { crate::project::DEFAULT_ROOT } else { &p.export.root });
     let title = || if p.album.album.trim().is_empty() { p.name.trim().to_string() } else { p.album.album.trim().to_string() };
     match p.export.kind {
         ExportKind::Album => {
@@ -316,10 +327,19 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
             return Err(Error::Project(format!("track {} has no title", t.number.map(|n| n.to_string()).unwrap_or_else(|| "?".into()))));
         }
     }
+    for s in &p.sources {
+        if !sources.contains_key(&s.id) && (s.raw || p.tracks.iter().any(|t| t.source_id == s.id)) {
+            return Err(Error::Project(format!("the audio of {} is missing ({}), so it cannot be exported", s.name, p.resolve(project_dir, &s.path).display())));
+        }
+    }
+    let dir = album_dir(p);
+    let order: Vec<Track> = p.ordered_tracks().into_iter().cloned().collect();
+    let names = crate::export_names::plan(p, project_dir, &dir, &order)?;
     progress(0.0, "Analyzing".into());
     ensure_analysis(p, sources, &|f, m| progress(f * 0.3, m), cancel)?;
 
-    let dir = album_dir(p);
+    // again, now that the tracks carry their analysis
+    let order: Vec<Track> = p.ordered_tracks().into_iter().cloned().collect();
     std::fs::create_dir_all(&dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
     let cover = match p.album.cover_path.as_ref().filter(|c| !c.is_empty()) {
         Some(c) => {
@@ -333,7 +353,6 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
     let mut files = Vec::new();
     let mut warnings = Vec::new();
     let mut verified: Vec<String> = Vec::new();
-    let order: Vec<Track> = p.ordered_tracks().into_iter().cloned().collect();
     let total = order.len();
     let mut info: Vec<crate::info_file::InfoTrack> = Vec::new();
     // file hashes taken once, for the info file and checksums.sha256
@@ -347,7 +366,7 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
         let srcmeta = p.source(t.source_id).cloned().ok_or(Error::Project("source missing".into()))?;
         let chain = p.effective_chain(t).clone();
         let pass = p.is_passthrough(t);
-        let name = track_file_name_in(p, t);
+        let name = &names.tracks[i];
         let path = dir.join(format!("{name}.flac"));
         let title = track_title(p, t);
 
@@ -476,17 +495,16 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
 
     // Raw captures
     progress(0.92, "Writing raw captures".into());
-    let raw_dir = dir.join("Raw");
-    for s in p.sources.iter().filter(|s| s.raw) {
-        std::fs::create_dir_all(&raw_dir).map_err(|e| Error::Io(e.to_string()))?;
-        let from = p.resolve(project_dir, &s.path);
+    for raw in names.raws {
+        let Some(s) = p.source(raw.source_id) else { continue };
+        let (from, dest) = (raw.from, raw.to);
+        std::fs::create_dir_all(dir.join("Raw")).map_err(|e| Error::Io(e.to_string()))?;
         let is_wav = from.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("wav")).unwrap_or(false);
-        let dest = match s.kind {
-            SourceKind::Folder => raw_dir.join(from.file_name().unwrap_or_default()),
-            _ => raw_dir.join(format!("{}.wav", safe_name(&s.name))),
-        };
         let rel = format!("Raw/{}", dest.file_name().unwrap_or_default().to_string_lossy());
-        if s.kind == SourceKind::Folder || is_wav {
+        if raw.in_place {
+            // copying a file onto itself empties it
+            verified.push(format!("{rel}: the raw itself, already in place and left alone"));
+        } else if s.kind == SourceKind::Folder || is_wav {
             std::fs::copy(&from, &dest).map_err(|e| Error::Io(format!("{}: {e}", from.display())))?;
             crate::verify::check_copy(&from, &dest)?;
             verified.push(format!("{rel}: byte for byte the same as {}", from.file_name().unwrap_or_default().to_string_lossy()));

@@ -78,7 +78,10 @@ impl SideNaming {
     /// Name of the n-th side or part (0-based).
     pub fn name(&self, n: usize) -> String {
         match self {
-            SideNaming::SideAb => format!("Side {}", (b'A' + (n as u8).min(25)) as char),
+            // A to Z, then plain numbers: every side needs a name of its own,
+            // since the raw captures are filed under it
+            SideNaming::SideAb if n < 26 => format!("Side {}", (b'A' + n as u8) as char),
+            SideNaming::SideAb => format!("Side {}", n + 1),
             SideNaming::Program => format!("Program {}", n + 1),
             SideNaming::Reel => format!("Reel {}", n + 1),
             SideNaming::Tape => {
@@ -758,6 +761,7 @@ pub fn apply_to_project(p: &mut Project, m: &MediumPreset, condition: Option<&Pr
     c.level.enabled = c.level.enabled && old.level.enabled;
     p.chain = c;
     let speed_changed_unit = p.medium.preset.speed.unit != m.speed.unit;
+    let had_deck = p.deck.is_some();
     p.medium = MediumRef { id: m.id.clone(), preset: m.clone(), condition: condition.map(|c| c.id.clone()) };
     p.deck = deck.map(|d| d.id.clone());
     let thr = p.split.threshold_db;
@@ -778,8 +782,15 @@ pub fn apply_to_project(p: &mut Project, m: &MediumPreset, condition: Option<&Pr
             s.fx.speed.correct = fresh.correct;
             s.fx.speed.unit = fresh.unit;
         }
-        if deck.is_some() || p.deck.is_none() {
+        // A deck brings its own speed error, and taking it off takes that
+        // error off too. Without one, a trim measured from the tape stays.
+        if deck.is_some() || had_deck {
             s.fx.speed.trim_pct = fresh.trim_pct;
+        }
+        // The digital chain never resamples: any speed left over from an
+        // analog medium would put every track in the wrong place.
+        if p.chain.digital {
+            s.fx.speed = crate::chain::Speed { cents: 0.0, trim_pct: 0.0, ..fresh.clone() };
         }
     }
     for t in p.tracks.iter_mut() {
