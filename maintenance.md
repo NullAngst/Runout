@@ -9,6 +9,7 @@ A check to run every couple of months. Nothing is pinned (no `Cargo.lock` or `pa
    - **Engine tests, `vinyl_exports_match_the_goldens` or another regression test**: something changed what vinyl renders. NEVER REGENERATE THE GOLDENS. Find the crate that changed (the log's `Compiling` lines show versions) and the code that depends on it.
    - **Engine tests, `export_checks`**: the FLAC writer or the read-back check broke. `loud_24_bit_never_comes_out_bigger_than_pcm` failing means a flacenc release changed how frames come out; `engine/src/flac_write.rs` explains what it guards against. `the_check_catches_cut_off_damaged_and_padded_files` failing means claxon changed what it reports; `engine/src/verify.rs` is the place.
    - **Engine tests, `fixes`** (`engine/tests/fixes.rs`): one test per bug fixed before. Its name says which one came back.
+   - **Engine tests, `record`** (`engine/tests/record.rs`): Match to this record on made-up records, where the speed, joins, balance and noise are known. If one fails after an update, a measurement drifted.
    - **Engine tests, `every_theme_passes_wcag_aa`**: a color in `ui/src/styles.css` changed. Every text color has to reach 4.5:1 on every background.
    - **UI type check**: a Svelte or TypeScript release tightened something. Fix what it says.
    - **App tests**: the playback scheduler (`app/src/player.rs`) or the IEC958 parser.
@@ -41,7 +42,7 @@ The build and the checks run on `ubuntu-22.04` on purpose: an AppImage only star
 
 ## Where things live
 
-- `engine/` has all the audio work and no UI. One feature per file for the newer parts: `flac_write.rs` (writing), `verify.rs` (reading back), `checksums.rs` (the sums file), `cuts.rs` (cuts), `export_names.rs` (which file each track goes to, decided before anything is written).
+- `engine/` has all the audio work and no UI. One feature per file for the newer parts: `flac_write.rs` (writing), `verify.rs` (reading back), `checksums.rs` (the sums file), `cuts.rs` (cuts), `export_names.rs` (which file each track goes to, decided before anything is written), `dsp/ticks.rs` (clicks that stand alone, edge and tail), `groove_noise.rs` (bare groove to learn noise from), `rotation.rs` (platter speed and flips, from the warp), `channel_balance.rs` (balance, from the bass), `tune.rs` (Match to this record: runs those and sets the stages).
 - `cli/` is the headless `runout` command.
 - `app/` is the Tauri shell: commands, playback, capture.
 - `ui/` only draws and calls commands. Colors are tokens in `ui/src/styles.css`.
