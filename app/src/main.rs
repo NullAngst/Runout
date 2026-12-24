@@ -83,6 +83,7 @@ fn main() {
             commands::add_repair,
             commands::remove_repair,
             commands::analyze,
+            commands::match_record,
             commands::cancel_job,
             commands::clicks,
             commands::presets_list,

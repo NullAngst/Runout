@@ -192,6 +192,9 @@ impl App {
             for e in s.fx.analysis.dropouts().iter().chain(s.fx.analysis.errors().iter()) {
                 out.push(EventView { g: l.start + e.start_s / l.ratio, len: e.len_s / l.ratio, kind: e.kind, source_id: l.source_id, start_s: e.start_s, end_s: e.start_s + e.len_s, spans_song: false });
             }
+            for at in s.fx.analysis.rotation.iter().flat_map(|r| &r.joins_s) {
+                out.push(EventView { g: l.start + at / l.ratio, len: 0.0, kind: EventKind::Flip, source_id: l.source_id, start_s: *at, end_s: *at, spans_song: false });
+            }
             if let Some(v) = inner.program_changes.get(&l.source_id) {
                 for c in v {
                     out.push(EventView { g: l.start + c.start_s / l.ratio, len: (c.end_s - c.start_s) / l.ratio, kind: EventKind::ProgramChange, source_id: l.source_id, start_s: c.start_s, end_s: c.end_s, spans_song: c.spans_song });
@@ -201,7 +204,7 @@ impl App {
         out.sort_by(|a, b| a.g.partial_cmp(&b.g).unwrap_or(std::cmp::Ordering::Equal));
         if out.len() > MAX_EVENTS {
             // keep the flagged ones, thin the rest evenly
-            let flagged: Vec<EventView> = out.iter().filter(|e| matches!(e.kind, EventKind::DropoutFlagged | EventKind::ErrorFlagged | EventKind::ProgramChange)).map(|e| EventView { ..*e }).collect();
+            let flagged: Vec<EventView> = out.iter().filter(|e| matches!(e.kind, EventKind::DropoutFlagged | EventKind::ErrorFlagged | EventKind::ProgramChange | EventKind::Flip)).map(|e| EventView { ..*e }).collect();
             let room = MAX_EVENTS.saturating_sub(flagged.len()).max(1);
             let rest: Vec<&EventView> = out.iter().filter(|e| matches!(e.kind, EventKind::Dropout | EventKind::Error)).collect();
             let step = (rest.len() as f64 / room as f64).max(1.0);
