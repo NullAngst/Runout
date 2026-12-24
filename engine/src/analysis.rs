@@ -28,6 +28,9 @@ pub enum EventKind {
     Error,
     ErrorFlagged,
     ProgramChange,
+    /// The record was turned over or changed. Never on a stored map: it comes
+    /// with the rotation.
+    Flip,
 }
 
 /// One event on a map, in source seconds.
@@ -93,6 +96,9 @@ pub struct TapeAnalysis {
     pub wow_peak_pct: Option<f32>,
     /// Weighted wow and flutter (3150 Hz reference only), percent.
     pub wow_weighted_pct: Option<f32>,
+    /// Records: how fast the platter ran, and where sides were joined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<crate::rotation::Rotation>,
     #[serde(skip)]
     pub data: Loaded,
 }
@@ -286,6 +292,7 @@ fn kind_code(k: EventKind) -> u32 {
         EventKind::Error => 2,
         EventKind::ErrorFlagged => 3,
         EventKind::ProgramChange => 4,
+        EventKind::Flip => 5,
     }
 }
 
@@ -296,6 +303,7 @@ fn code_kind(c: u32) -> Option<EventKind> {
         2 => EventKind::Error,
         3 => EventKind::ErrorFlagged,
         4 => EventKind::ProgramChange,
+        5 => EventKind::Flip,
         _ => return None,
     })
 }

@@ -6,12 +6,14 @@ pub mod audio;
 pub mod batch;
 pub mod auto;
 pub mod chain;
+pub mod channel_balance;
 pub mod checksums;
 pub mod cuts;
 pub mod dsp;
 pub mod export;
 pub mod export_names;
 pub mod flac_write;
+pub mod groove_noise;
 pub mod info_file;
 pub mod level;
 pub mod media;
@@ -19,8 +21,10 @@ pub mod ops;
 pub mod presets;
 pub mod project;
 pub mod render;
+pub mod rotation;
 pub mod selftest;
 pub mod tiles;
+pub mod tune;
 pub mod verify;
 
 #[derive(Debug, Clone)]

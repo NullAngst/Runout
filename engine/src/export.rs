@@ -471,12 +471,17 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
             for extra in tape_report_lines(&chain, &srcmeta.fx, &an) {
                 l.push(extra);
             }
+            let floor = !srcmeta.raw || srcmeta.fx.noise.as_ref().is_some_and(|n| reaches_the_noise(an.noise_after_db, n));
             l.push(format!(
-                "  Noise floor: {:.1} -> {:.1} dBFS ({:.1} dB lower)",
+                "  {}: {:.1} -> {:.1} dBFS ({:.1} dB lower)",
+                if floor { "Noise floor" } else { "Quietest part" },
                 an.noise_before_db,
                 an.noise_after_db,
                 an.noise_before_db - an.noise_after_db
             ));
+            if let (false, Some(n)) = (floor, &srcmeta.fx.noise) {
+                l.push(format!("  Surface noise: {:.1} dBFS above 300 Hz, before cleaning", n.level_above(300.0)));
+            }
             l.push(format!("  Loudness: {:.1} LUFS -> {:.1} LUFS (gain {:+.1} dB), LRA {:.1} LU", an.before.integrated, after.integrated, gain.gain_db, after.lra));
             l.push(format!("  True peak: {:.2} dBTP -> {:.2} dBTP, limiter at most {:.1} dB", an.before.true_peak, after.true_peak, gr));
             if gain.short_db > 0.05 {
@@ -521,9 +526,11 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
     // Info file: the header and tracklisting, then how the export was made
     let album_lufs = p.album_lufs();
     let mut notes: Vec<String> = Vec::new();
+    // a complete capture holds records of any speed: say which it was
+    let rpm = p.sources.iter().find_map(|s| s.fx.analysis.rotation.as_ref()).map(|r| format!(", {} rpm", crate::tune::rpm_name(r.nominal)));
+    let medium = if p.medium.preset.side_naming == crate::media::SideNaming::Complete { format!("{}{}, complete capture", p.medium.preset.family.label(), rpm.unwrap_or_default()) } else { p.medium.preset.name.clone() };
     notes.push(format!(
-        "Medium: {}{}{}",
-        p.medium.preset.name,
+        "Medium: {medium}{}{}",
         p.medium.condition.as_ref().and_then(|c| crate::presets::find(c)).map(|c| format!(", condition: {}", c.name)).unwrap_or_default(),
         p.deck.as_ref().map(|d| format!(", deck: {}", crate::media::find_deck(d).map(|x| x.name).unwrap_or_else(|| d.clone()))).unwrap_or_default()
     ));
@@ -634,6 +641,13 @@ pub fn tape_report_lines(c: &crate::chain::Chain, fx: &crate::chain::SourceFx, a
     l
 }
 
+/// Is the quietest part of a cleaned track noise? Well above what the bare
+/// groove measured, it is still music or audience, and calling it a noise
+/// floor would be wrong. Cleaned, since rumble hides the noise before that.
+pub fn reaches_the_noise(quietest_db: f32, noise: &crate::dsp::denoise::NoiseProfile) -> bool {
+    quietest_db <= noise.level_above(0.0) + 10.0
+}
+
 pub fn describe_chain(c: &crate::chain::Chain, fx: &crate::chain::SourceFx) -> String {
     let mut v = Vec::new();
     if c.digital {
@@ -680,12 +694,16 @@ pub fn describe_chain(c: &crate::chain::Chain, fx: &crate::chain::SourceFx) -> S
     }
     if c.rumble.enabled {
         v.push(format!("rumble {} Hz {} dB/oct{}", c.rumble.freq_hz, c.rumble.slope_db_oct, if c.rumble.linear_phase { " linear phase" } else { "" }));
+        if c.rumble.mono_below_hz > 0.0 {
+            v.push(format!("mono below {:.0} Hz", c.rumble.mono_below_hz));
+        }
     }
     if c.hum.enabled {
         v.push(format!("hum {} Hz x{} {} Hz wide", c.hum.mains_hz, c.hum.harmonics, c.hum.width_hz));
     }
     if c.declick.enabled {
-        v.push(format!("declick {:.1} dB/{:.1} ms", c.declick.threshold_db, c.declick.max_len_ms));
+        let spare = if c.declick.isolation_db > 0.0 { format!(" standing out {:.0} dB", c.declick.isolation_db) } else { String::new() };
+        v.push(format!("declick {:.1} dB/{:.1} ms{spare}", c.declick.threshold_db, c.declick.max_len_ms));
     }
     if c.decrackle.enabled {
         v.push(format!("decrackle {:.1} dB", c.decrackle.threshold_db));

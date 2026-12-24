@@ -1,0 +1,213 @@
+//! Match to this record: measure a side and set the vinyl stages from what is
+//! there. Measuring takes seconds and changes nothing, so it can run without
+//! holding up the project; applying is instant.
+
+use crate::audio::SourceAudio;
+use crate::chain::{Chain, Declick, Decrackle, Rumble, Speed};
+use crate::channel_balance::{self, Bass};
+use crate::dsp::{declick, denoise::NoiseProfile};
+use crate::media::{Family, SideNaming};
+use crate::project::Project;
+use crate::rotation::{self, Rotation};
+use crate::{auto, groove_noise};
+
+/// Edges per second and channel in the quietest music above which a record
+/// counts as crackly.
+const CRACKLY: f32 = 30.0;
+/// Surface noise above 300 Hz below which taking it down cannot be heard, dBFS.
+const SILENT_GROOVE_DB: f32 = -70.0;
+/// How far apart the channels may be before it is worth correcting, dB.
+const LEVEL_ENOUGH_DB: f32 = 0.3;
+
+pub struct Found {
+    pub rotation: Option<Rotation>,
+    pub bass: Option<Bass>,
+    /// Learned from bare groove, if the side has any.
+    pub noise: Option<NoiseProfile>,
+    pub hum_hz: Option<f32>,
+    pub clip_db: Option<f32>,
+    /// Sharp edges per second in the quietest music, one channel.
+    pub edges: f32,
+}
+
+pub fn measure(a: &SourceAudio) -> Found {
+    Found {
+        noise: auto::learn_noise(a),
+        rotation: rotation::measure(a),
+        bass: channel_balance::from_bass(a),
+        hum_hz: auto::detect_hum(a),
+        clip_db: auto::detect_clipping(a),
+        edges: edges(a),
+    }
+}
+
+/// Sharp edges per second. Counted where the music is quietest, since that is
+/// where dirt can be told from guitars.
+fn edges(a: &SourceAudio) -> f32 {
+    let rate = a.rate as usize;
+    let spots = groove_noise::levels(a).quiet_music(rate * 5, 3);
+    if spots.is_empty() {
+        return 0.0;
+    }
+    let order = (rate / 2000).clamp(16, 48);
+    let n: usize = spots
+        .iter()
+        .map(|s| {
+            let mut x = a.read_channel(0, *s as i64, (s + rate * 5) as i64);
+            declick::process(&mut x, *s as i64, &declick::ClickParams { threshold_db: 13.0, max_len: rate / 1000, order, passes: 1 }).len()
+        })
+        .sum();
+    n as f32 / (spots.len() * 5) as f32
+}
+
+pub fn is_crackly(a: &SourceAudio) -> bool {
+    edges(a) > CRACKLY
+}
+
+/// Spare the music, unless the record crackles all the time: then clicks do
+/// not stand alone any more, and the bar for that comes down.
+pub fn set_declick(chain: &mut Chain, crackly: bool) {
+    chain.declick = Declick { enabled: true, threshold_db: 11.0, max_len_ms: 2.0, isolation_db: if crackly { 3.0 } else { 4.0 } };
+}
+
+pub fn set_decrackle(chain: &mut Chain, crackly: bool) {
+    chain.decrackle = Decrackle { enabled: crackly, ..Default::default() };
+}
+
+/// Returns the level of the noise above 300 Hz.
+pub fn set_denoise(chain: &mut Chain, noise: Option<&NoiseProfile>) -> Option<f32> {
+    let l = noise.map(|n| n.level_above(300.0));
+    chain.denoise.enabled = l.is_some_and(|l| l > SILENT_GROOVE_DB);
+    if let (true, Some(l)) = (chain.denoise.enabled, l) {
+        chain.denoise.reduction_db = ((l + 78.0) / 2.5).clamp(3.0, 10.0).round();
+        chain.denoise.smoothing_pct = 50.0;
+    }
+    l
+}
+
+/// Balance from the bass, in tenths of a dB. False when the bass does not say.
+pub fn set_balance(chain: &mut Chain, bass: Option<&Bass>) -> bool {
+    let Some(b) = bass else { return false };
+    chain.channel.balance_db = if b.left_db.abs() >= LEVEL_ENOUGH_DB { (b.left_db * 10.0).round() / 10.0 } else { 0.0 };
+    chain.channel.enabled = chain.channel.swap || chain.channel.balance_db != 0.0 || chain.channel.azimuth_us != 0.0;
+    true
+}
+
+/// Point the side's speed at what the platter did.
+pub fn set_speed(s: &mut Speed, r: &Rotation) {
+    // played at another speed than the project says
+    if (r.nominal / s.captured - 1.0).abs() > 0.05 {
+        if s.correct == s.captured {
+            s.correct = r.nominal;
+        }
+        s.captured = r.nominal;
+    }
+    let err = (r.rpm / s.captured - 1.0) * 100.0;
+    s.trim_pct = if err.abs() < 0.05 { 0.0 } else { (err * 100.0).round() / 100.0 };
+}
+
+/// Set the stages of `chain` and the side's noise profile. Returns what was
+/// found and done, one line each.
+pub fn apply(chain: &mut Chain, noise: &mut Option<NoiseProfile>, f: &Found) -> Vec<String> {
+    let mut notes = Vec::new();
+
+    let crackly = f.edges > CRACKLY;
+    set_declick(chain, crackly);
+    set_decrackle(chain, crackly);
+    if crackly {
+        notes.push("Crackly all the way through: Decrackle is on.".into());
+    } else {
+        notes.push("Clicks here and there, no steady crackle: Declick spares the music, Decrackle is off.".into());
+    }
+
+    chain.rumble.enabled = true;
+    chain.rumble.freq_hz = chain.rumble.freq_hz.max(20.0);
+    chain.rumble.slope_db_oct = chain.rumble.slope_db_oct.max(24);
+    chain.rumble.mono_below_hz = 0.0;
+    // a record played as mono has no channels left to compare
+    let bass = f.bass.as_ref().filter(|_| chain.out_channels(2) == 2);
+    set_balance(chain, bass);
+    if let Some(b) = bass {
+        if chain.channel.balance_db != 0.0 {
+            notes.push(format!("The {} channel is {:.1} dB louder in the bass, which records have in the middle: balanced.", if b.left_db > 0.0 { "left" } else { "right" }, b.left_db.abs()));
+        }
+        if b.side_db < -15.0 {
+            chain.rumble.mono_below_hz = 80.0;
+            notes.push("The bass is in the middle, so below 80 Hz only warp and rumble differ between the channels: folded to mono there.".into());
+        }
+    }
+
+    *noise = f.noise.clone();
+    notes.push(match set_denoise(chain, noise.as_ref()) {
+        Some(l) if chain.denoise.enabled => format!("Surface noise at {l:.0} dBFS: Denoise takes it down {:.0} dB.", chain.denoise.reduction_db),
+        Some(l) => format!("Surface noise at {l:.0} dBFS, too quiet to hear: Denoise is off."),
+        None => "No bare groove in here to learn the noise from: Denoise is off. If you know where there is some, select it and press Learn.".into(),
+    });
+
+    chain.hum.enabled = f.hum_hz.is_some();
+    if let Some(hz) = f.hum_hz {
+        chain.hum.mains_hz = hz;
+        notes.push(format!("Mains hum at {hz:.0} Hz: notched out."));
+    }
+    chain.declip.enabled = f.clip_db.is_some();
+    if let Some(l) = f.clip_db {
+        chain.declip.level_db = l;
+        notes.push(format!("Clipped at {l:.1} dBFS: Declip is on. Recording it again lower beats any repair."));
+    }
+    notes
+}
+
+/// "33 1/3", "45", "78.26"
+pub fn rpm_name(v: f32) -> String {
+    if (v - 33.333).abs() < 0.1 {
+        "33 1/3".into()
+    } else {
+        format!("{v}")
+    }
+}
+
+/// What the platter did, against the speed the project says.
+fn rotation_notes(r: &Rotation, project_rpm: f32) -> Vec<String> {
+    let mut v = Vec::new();
+    v.push(if r.err_pct.abs() < 0.1 {
+        format!("The platter ran at {:.2} rpm: right on speed.", r.rpm)
+    } else {
+        format!("The platter ran at {:.2} rpm, {:.2}% {}: Auto on Speed corrects it.", r.rpm, r.err_pct.abs(), if r.err_pct > 0.0 { "fast" } else { "slow" })
+    });
+    if (r.nominal / project_rpm - 1.0).abs() > 0.02 {
+        v.push(format!("This project is set to {} rpm and the record turned at {}. If that was the right speed for it, pick a {} rpm medium so the info file says so.", rpm_name(project_rpm), rpm_name(r.nominal), rpm_name(r.nominal)));
+    }
+    if !r.joins_s.is_empty() {
+        let at: Vec<String> = r.joins_s.iter().map(|s| format!("{}:{:02}", *s as u64 / 60, *s as u64 % 60)).collect();
+        v.push(format!("The record was turned over or changed at {}. The marks are on the timeline; [ and ] hop to them.", at.join(", ")));
+    }
+    v
+}
+
+/// Does a side landing in this project get matched by itself? The first one of
+/// a vinyl project does, as long as nobody has picked settings yet.
+pub fn on_arrival(p: &Project) -> bool {
+    let m = &p.medium;
+    let mut fresh = crate::media::resolve_chain(&m.preset, None, p.deck.as_deref().and_then(crate::media::find_deck).as_ref());
+    fresh.level = p.chain.level.clone();
+    // a medium with cleaning settings of its own, like a 78, keeps them
+    let plain = fresh.declick == Declick::default() && fresh.rumble == Rumble::default();
+    plain && m.preset.family == Family::Vinyl && m.condition.is_none() && !p.sources.iter().any(|s| s.raw) && p.chain == fresh
+}
+
+/// The whole thing on a project: the stages every track uses, from this side.
+pub fn match_project(p: &mut Project, sid: u64, f: &Found) -> Vec<String> {
+    let mut chain = p.chain.clone();
+    let complete = p.medium.preset.side_naming == SideNaming::Complete;
+    let Some(s) = p.source_mut(sid) else { return Vec::new() };
+    if let (true, Some(r)) = (complete, &f.rotation) {
+        // it does not say what speed the records are for, so they do
+        s.fx.speed.captured = r.nominal;
+        s.fx.speed.correct = r.nominal;
+    }
+    let mut notes = f.rotation.as_ref().map(|r| rotation_notes(r, s.fx.speed.captured)).unwrap_or_default();
+    s.fx.analysis.rotation = f.rotation.clone();
+    notes.extend(apply(&mut chain, &mut s.fx.noise, f));
+    p.chain = chain;
+    notes
+}

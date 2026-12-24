@@ -6,6 +6,7 @@ pub mod loudness;
 pub mod lpc;
 pub mod resample;
 pub mod tape_eq;
+pub mod ticks;
 pub mod nr;
 pub mod dropout;
 pub mod azimuth;

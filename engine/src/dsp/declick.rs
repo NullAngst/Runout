@@ -198,7 +198,7 @@ fn groups(score: &[f32], from: usize, to: usize, thr: f32, gap: usize) -> Vec<(u
 
 /// AR estimate that is not thrown off by the clicks in the frame: fit, patch the
 /// samples the fit cannot explain in a scratch copy, and fit again.
-fn clean_fit(w: &[f32], p: usize, k: f64) -> Option<Vec<f64>> {
+pub(crate) fn clean_fit(w: &[f32], p: usize, k: f64) -> Option<Vec<f64>> {
     let mut c = lpc::estimate(w, p)?;
     let n = w.len();
     if n < 4 * p {

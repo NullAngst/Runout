@@ -23,8 +23,15 @@ pub struct NoiseProfile {
 impl NoiseProfile {
     /// Level of the profile in dBFS RMS (approximate).
     pub fn level_db(&self) -> f32 {
+        self.level_above(0.0)
+    }
+
+    /// The same, counting only what lies above `hz`: rumble is often louder
+    /// than the hiss.
+    pub fn level_above(&self, hz: f32) -> f32 {
         let wsum: f32 = hann(FFT).iter().map(|w| w * w).sum();
-        let p: f32 = self.mag.iter().map(|m| m * m).sum::<f32>() * 2.0 / (FFT as f32 * wsum);
+        let from = (hz * FFT as f32 / self.rate.max(1) as f32).ceil() as usize;
+        let p: f32 = self.mag.iter().skip(from).map(|m| m * m).sum::<f32>() * 2.0 / (FFT as f32 * wsum);
         10.0 * p.max(1e-20).log10()
     }
 }
