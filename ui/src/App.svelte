@@ -3,7 +3,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { api, type Tick } from './lib/api';
-  import { ui, fail, toast, setView, fit, flushNow, run, selectedTrack, applyTheme, loadMedia, family, overlayKinds } from './lib/store.svelte';
+  import { ui, fail, toast, setView, fit, flushNow, run, selectedTrack, applyTheme, loadMedia, family, overlayKinds, isComplete } from './lib/store.svelte';
   import * as act from './lib/actions';
   import Timeline from './components/Timeline.svelte';
   import TrackList from './components/TrackList.svelte';
@@ -116,7 +116,7 @@
           if (ui.view?.project.export.kind !== 'album') { toast('Tracklist lookup is for albums. Set the project kind to Album in the Export step to use it.'); return handled(); }
           ui.dialog = 'lookup'; return handled();
         case 'm': ui.dialog = 'medium'; return handled();
-        case 'i': e.shiftKey ? act.importFolder() : act.importFiles(); return handled();
+        case 'i': e.shiftKey ? act.importFolder() : act.importFiles(isComplete()); return handled();
         case 'x': act.cutSelection(); return handled();
         case 'r': ui.step = 0; ui.captureCmd = 'record'; return handled();
         case 'enter': act.analyze(true); return handled();

@@ -4,7 +4,7 @@
   // unless fades are switched on here.
   import { ask } from '@tauri-apps/plugin-dialog';
   import { api } from '../lib/api';
-  import { ui, edit, run, selectedTrack, toast } from '../lib/store.svelte';
+  import { ui, edit, run, selectedTrack, toast, isComplete } from '../lib/store.svelte';
   import { seekTo, markBoundary, addTrackFromSelection, deleteSelectedTrack, cutSelection } from '../lib/actions';
   import Num from '../components/Num.svelte';
   import { time } from '../lib/format';
@@ -16,6 +16,7 @@
   const album = $derived(p?.export.kind === 'album');
   const eightTrack = $derived(p?.medium.preset.split.mode === 'program_change');
   const changes = $derived((ui.view?.events ?? []).filter((e) => e.kind === 'programchange'));
+  const flips = $derived((ui.view?.events ?? []).filter((e) => e.kind === 'flip'));
   let searched = $state(false);
 
   // every cut, on the timeline, in play order
@@ -56,7 +57,7 @@
 {#if p}
 <div class="col gap">
   <h2>Split</h2>
-  <p class="muted small">Every side arrives as one track and nothing splits by itself. Put each boundary in where you hear it: press M at the playhead while listening, select a stretch and press T, or drag an edge on the timeline.</p>
+  <p class="muted small">{isComplete() ? 'The capture is one track' : 'Every side arrives as one track'} and nothing splits by itself. Put each boundary in where you hear it: press M at the playhead while listening, select a stretch and press T, or drag an edge on the timeline.</p>
 
   <div class="row wrap">
     <button title="Put a track boundary at the playhead (M)" onclick={markBoundary} disabled={!hasSides && !p.tracks.length}>Mark track end<span class="key">M</span></button>
@@ -66,6 +67,22 @@
   </div>
   {#if album}
     <button title="Search MusicBrainz for the tracklist. This is the only thing in the app that uses the network. (Ctrl+L)" onclick={() => (ui.dialog = 'lookup')}>Look up tracklist<span class="key">Ctrl+L</span></button>
+  {/if}
+
+  {#if flips.length}
+    <div class="sep"></div>
+    <h3>Flips and record changes</h3>
+    <p class="muted small">Read off the warp of the record, which changes with every flip. They are only marks. Put a boundary where a song starts, or smooth a cut that music or applause runs across: a 20 ms crossfade over the tick it leaves.</p>
+    <div class="col list">
+      {#each flips as f (f.g)}
+        <div class="row small item">
+          <button class="ghost mono" onclick={() => seekTo(Math.max(0, f.g - 3))} title="Listen from just before it">{time(f.g, true)}</button>
+          <span class="grow"></span>
+          <button title="Crossfade across the cut. It shows under Cuts, where you can put it back." onclick={() => run(() => api.addCut(f.g - 0.0015, f.g + 0.0015), 'Smoothed.')}>Smooth</button>
+          <button title="Put a track boundary here" onclick={() => run(() => api.markBoundary(f.g))}>Boundary here</button>
+        </div>
+      {/each}
+    </div>
   {/if}
 
   <div class="sep"></div>

@@ -2,7 +2,7 @@
   // Step 3: the restoration chain as a stack of cards, in processing order.
   // Which cards show comes from the medium's visible-stage list.
   import { api, type Chain, type Project, type CurveSel, type Curve } from '../lib/api';
-  import { ui, edit, run, chainIn, currentChain, currentSourceId, selectedTrack, fail, toast, medium } from '../lib/store.svelte';
+  import { ui, edit, run, chainIn, currentChain, flushNow, currentSourceId, selectedTrack, fail, toast, medium } from '../lib/store.svelte';
   import { analyze, repairSelection } from '../lib/actions';
   import StageCard from '../components/StageCard.svelte';
   import Num from '../components/Num.svelte';
@@ -51,6 +51,14 @@
   }
   $effect(() => { loadPresets(); });
   const familyPresets = $derived(ui.presets.filter((p) => (p.family ?? 'vinyl') === fam));
+
+  async function matchRecord() {
+    if (sid == null) return;
+    try {
+      await flushNow();
+      await api.matchRecord(sid);
+    } catch (e) { fail(e); }
+  }
 
   function learnFromSelection() {
     const s = ui.selection;
@@ -181,6 +189,15 @@
     <button class="ghost" title="Save the current settings as a preset" onclick={() => (ui.dialog = 'preset-save')}>Save as</button>
   </div>
 
+  {#if vinyl && ui.scope !== 'track'}
+    <button onclick={matchRecord} disabled={!src || !!ui.tick.busy} title="Measures {src?.name ?? 'the record'}: speed, balance, rumble, surface noise, hum, clipping, how much it crackles. Then sets every stage below from that. The settings are yours to change after.">Match to this record</button>
+    {#if ui.found.length}
+      <div class="card col">
+        {#each ui.found as n}<p class="small">{n}</p>{/each}
+      </div>
+    {/if}
+  {/if}
+
   {#each order as st (st)}
     {#if st === 'dc'}
       <StageCard title="DC offset" enabled={true} fixed tip="A 5 Hz highpass takes out the constant offset some USB codecs add. Always on.">
@@ -192,7 +209,7 @@
       <StageCard title="Speed and pitch" badge={src.name} enabled={sp.captured !== sp.correct || sp.cents !== 0 || sp.trim_pct !== 0}
         tip={vinyl ? 'Fix a side captured at the wrong speed, or a platter running slightly fast or slow' : 'Fix a tape played at the wrong speed, or a deck running fast or slow'}
         onToggle={(on) => { if (!on) fx('Speed', (s) => { s.fx.speed.correct = s.fx.speed.captured; s.fx.speed.cents = 0; s.fx.speed.trim_pct = 0; }); else fx('Speed', (s) => (s.fx.speed.cents = s.fx.speed.cents || 0.1)); }}
-        onAuto={vinyl ? undefined : () => auto('speed', 'Speed set from the reference.')}>
+        onAuto={() => auto('speed', vinyl ? 'Platter speed measured.' : 'Speed set from the reference.')}>
         <div class="row">
           <label class="row grow" title="The speed it was actually played at">Played at
             <select value={sp.captured} onchange={(e) => fx('Speed', (s) => (s.fx.speed.captured = parseFloat((e.target as HTMLSelectElement).value)))}>
@@ -205,6 +222,10 @@
         </div>
         <Num label="Fine adjust" value={sp.cents} min={-100} max={100} step={0.5} unit="cents" tip="Raise or lower speed and pitch slightly. 100 cents is a semitone."
           onchange={(v) => fx('Speed cents', (s) => (s.fx.speed.cents = v))} />
+        {#if vinyl && src.fx.analysis?.rotation}
+          {@const r = src.fx.analysis.rotation}
+          <p class="small muted">The platter ran at {r.rpm.toFixed(2)} rpm{Math.abs(r.err_pct) >= 0.05 ? `, ${Math.abs(r.err_pct).toFixed(2)}% ${r.err_pct > 0 ? 'fast' : 'slow'}` : ', right on speed'}.</p>
+        {/if}
         {#if !vinyl}
           <Num label="Deck runs" value={sp.trim_pct} min={-6} max={6} step={0.01} unit="% fast" digits={2} tip="The playback deck's speed error: from a deck profile, the reference tone (Auto), or a known length. Negative is slow."
             onchange={(v) => fx('Speed trim', (s) => (s.fx.speed.trim_pct = v))} />
@@ -326,6 +347,10 @@
           <select value={c.rumble.slope_db_oct} onchange={(e) => ch('Rumble slope', (c) => (c.rumble.slope_db_oct = parseInt((e.target as HTMLSelectElement).value)))}>
             {#each [12, 24, 36, 48] as s}<option value={s}>{s} dB/octave</option>{/each}
           </select></label>
+        {#if vinyl}
+          <Num label="Mono below" value={c.rumble.mono_below_hz ?? 0} min={0} max={200} step={5} unit="Hz" digits={0} tip="Records are cut with deep bass in the middle. What differs between the channels below this is warp and rumble, and it goes. 0 leaves it."
+            onchange={(v) => ch('Mono bass', (c) => (c.rumble.mono_below_hz = v))} />
+        {/if}
         {#snippet advanced()}
           <label class="row" title="No phase shift in the bass, at the cost of a little pre-ringing"><input type="checkbox" checked={c.rumble.linear_phase}
             onchange={(e) => ch('Rumble phase', (c) => (c.rumble.linear_phase = (e.target as HTMLInputElement).checked))} /> Linear phase</label>
@@ -376,6 +401,8 @@
           onchange={(v) => ch('Declick threshold', (c) => (c.declick.threshold_db = v))} />
         <Num label="Longest click" value={c.declick.max_len_ms} min={0.5} max={6} step={0.1} unit="ms" tip="Anything longer is left alone, which protects drum hits"
           onchange={(v) => ch('Declick length', (c) => (c.declick.max_len_ms = v))} />
+        <Num label="Stand out by" value={c.declick.isolation_db ?? 0} min={0} max={12} step={0.5} unit="dB" tip="Spares guitars, drums and applause: a click stands alone, a guitar throws up one edge after another. This is how far a click must stand above what is around it. 0 repairs every edge, music included."
+          onchange={(v) => ch('Declick isolation', (c) => (c.declick.isolation_db = v))} />
       </StageCard>
 
     {:else if st === 'decrackle'}
