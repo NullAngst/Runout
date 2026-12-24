@@ -1,7 +1,7 @@
 <script lang="ts">
   // The five steps across the top, as AUD_2_SBD has them: a big button each,
   // the number, a tick once you are past it, and a line saying where it stands.
-  import { ui } from '../lib/store.svelte';
+  import { ui, isComplete } from '../lib/store.svelte';
 
   const STEPS = ['Capture/Import', 'Split', 'Clean', 'Level', 'Export'];
 
@@ -16,7 +16,7 @@
     const untitled = p.export.kind === 'recording' ? 0 : p.tracks.filter((t) => !t.title.trim()).length;
     const lv = p.chain.level;
     return [
-      sides ? `${sides} ${sides === 1 ? 'side' : 'sides'}` : 'Nothing yet',
+      !sides ? 'Nothing yet' : isComplete() ? 'Complete capture' : `${sides} ${sides === 1 ? 'side' : 'sides'}`,
       tracks ? `${tracks} ${tracks === 1 ? 'track' : 'tracks'}${cuts ? `, ${cuts} ${cuts === 1 ? 'cut' : 'cuts'}` : ''}` : 'No tracks',
       !tracks ? '' : v.stale && analysed ? `${v.stale} to analyze` : analysed ? 'Analyzed' : 'Not analyzed',
       lv.enabled ? `${lv.mode === 'album' ? 'Album' : 'Track'} mode, ${lv.target_lufs} LUFS` : 'Off: as captured',

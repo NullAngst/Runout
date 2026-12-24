@@ -32,7 +32,7 @@
 {#if p && ui.view}
 <div class="col gap">
   <h2>Export</h2>
-  <p class="muted small">Every export writes the cleaned tracks as tagged FLAC and the untouched raw capture of each side as WAV. Each export renders from the original audio through the full chain.</p>
+  <p class="muted small">Every export writes the cleaned tracks as tagged FLAC and the untouched raw capture as WAV. Each export renders from the original audio through the full chain.</p>
   <p class="muted small">Every file is then read back in full and checked: each FLAC is decoded start to finish by a second decoder, every frame checksum and the MD5 verified, every sample compared with what went in. Only then does it get its real name. Last, <span class="mono">checksums.sha256</span> goes next to them, so <span class="mono">sha256sum -c checksums.sha256</span> or Check files proves nothing changed later.</p>
   {#if p.chain.digital}<p class="muted small">Digital source: with every stage off, the FLAC is bit-identical to what came off the S/PDIF input.</p>{/if}
 

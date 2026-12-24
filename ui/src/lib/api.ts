@@ -7,10 +7,10 @@ export type SpeedUnit = 'rpm' | 'cms' | 'ips' | 'none';
 export type ChannelModeKind = 'stereo' | 'mono_sum' | 'mono_left' | 'mono_right' | 'best_auto';
 export type SplitMode = 'absolute' | 'noise_floor' | 'program_change' | 'fixed_length';
 export type ExportKind = 'album' | 'mixtape' | 'recording';
-export type SideNaming = 'side_ab' | 'program' | 'reel' | 'tape';
+export type SideNaming = 'side_ab' | 'program' | 'reel' | 'tape' | 'complete';
 export type CapturePath = 'analog' | 'spdif';
 export type StopRule = 'runout' | 'tape_end' | 'digital_silence' | 'never';
-export type EventKind = 'dropout' | 'dropoutflagged' | 'error' | 'errorflagged' | 'programchange';
+export type EventKind = 'dropout' | 'dropoutflagged' | 'error' | 'errorflagged' | 'programchange' | 'flip';
 export type OverlayKind = 'speed' | 'azimuth' | 'dropouts' | 'errors';
 
 export interface Curve { lf_pole_us: number; zero_us: number; hf_pole_us: number }
@@ -23,10 +23,10 @@ export interface Chain {
   channel_mode: { enabled: boolean; mode: ChannelModeKind };
   playback_eq: { enabled: boolean; from: CurveSel; to: CurveSel };
   nr: { enabled: boolean; kind: 'btype' | 'dbx2'; ref_dbfs: number; ref_measured: boolean };
-  rumble: { enabled: boolean; freq_hz: number; slope_db_oct: number; linear_phase: boolean };
+  rumble: { enabled: boolean; freq_hz: number; slope_db_oct: number; linear_phase: boolean; mono_below_hz?: number };
   hum: { enabled: boolean; fundamental_hz: number; harmonics: number; width_hz: number };
   dropout: { enabled: boolean; depth_db: number; max_ms: number; interp_ms: number };
-  declick: { enabled: boolean; threshold_db: number; max_len_ms: number };
+  declick: { enabled: boolean; threshold_db: number; max_len_ms: number; isolation_db?: number };
   decrackle: { enabled: boolean; threshold_db: number; max_len_ms: number };
   declip: { enabled: boolean; level_db: number; max_len_ms: number };
   denoise: { enabled: boolean; reduction_db: number; smoothing_pct: number };
@@ -44,6 +44,7 @@ export interface Repair { id: number; start_s: number; end_s: number; band: [num
 export interface ToneInfo { freq_hz: number; nominal_hz: number | null; level_dbfs: number; start_s: number; len_s: number; speed_err_pct: number | null }
 export interface TapeAnalysis {
   speed_curve: string | null; azimuth_curve: string | null; dropout_map: string | null; error_map: string | null;
+  rotation?: { rpm: number; nominal: number; err_pct: number; joins_s: number[] };
   best_channel: number | null; tone: ToneInfo | null; wow_note: string | null; wow_peak_pct: number | null; wow_weighted_pct: number | null;
 }
 export interface Speed { captured: number; correct: number; unit: SpeedUnit; cents: number; trim_pct: number }
@@ -140,7 +141,8 @@ export const api = {
   projectSet: (project: Project, label: string) => invoke<ProjectView>('project_set', { project, label }),
   undo: () => invoke<ProjectView>('undo'),
   redo: () => invoke<ProjectView>('redo'),
-  importFiles: (paths: string[]) => invoke<void>('import_files', { paths }),
+  importFiles: (paths: string[], complete = false) => invoke<void>('import_files', { paths, complete }),
+  matchRecord: (sourceId: number) => invoke<void>('match_record', { sourceId }),
   folderPlan: (dir: string) => invoke<ImportItem[]>('folder_plan', { dir }),
   folderCommit: (items: ImportItem[]) => invoke<void>('folder_commit', { items }),
   removeSource: (sourceId: number) => invoke<ProjectView>('remove_source', { sourceId }),

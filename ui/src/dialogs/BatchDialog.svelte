@@ -18,8 +18,7 @@
   // a preset belongs to a family of media, and the list only offers those
   const fam = $derived(ui.media?.media.find((m) => m.id === medium)?.family ?? 'vinyl');
   $effect(() => {
-    void fam;
-    preset = '';
+    preset = fam === 'vinyl' ? 'auto' : '';
   });
 
   $effect(() => {
@@ -49,7 +48,7 @@
   <div class="modal">
     <header><h2 class="grow">Batch mode</h2></header>
     <div class="body col">
-      <p class="muted small">Tune one record by hand, save the settings as a preset, then run the rest here. Each folder is one album: files in tag order, subfolders as discs. Files keep their captured level and edges unless you switch leveling or fades on below. Every exported file is read back and checked.</p>
+      <p class="muted small">For vinyl, each album can be measured and cleaned by what is there. Or tune one record by hand, save the settings as a preset, and run the rest here. Each folder is one album: files in tag order, subfolders as discs. Files keep their captured level and edges unless you switch leveling or fades on below. Every exported file is read back and checked.</p>
       <div class="row"><button onclick={pick}>Add folder...</button><span class="muted small">Pick an album, or a folder of albums.</span></div>
       <div class="list">
         {#each folders as f, i (f.path)}
@@ -63,6 +62,7 @@
         </select></label>
       <label class="row"><span style="width:90px">Preset</span>
         <select class="grow" bind:value={preset}>
+          {#if fam === 'vinyl'}<option value="auto">Match each record (measured)</option>{/if}
           <option value="">Default settings</option>
           {#each ui.presets.filter((p) => (p.family ?? 'vinyl') === fam) as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
         </select></label>

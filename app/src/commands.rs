@@ -10,7 +10,7 @@ use runout_engine::audio::{self, SourceAudio};
 use runout_engine::chain::{Chain, ChannelModeKind, Repair};
 use runout_engine::media::{self, CapturePath, DeckProfile, Family, MediumPreset};
 use runout_engine::project::{self, ImportItem, Project, SourceKind, AUTOSAVE_FILE, PROJECT_FILE};
-use runout_engine::{auto, batch, export, ops, presets, render, tiles};
+use runout_engine::{auto, batch, channel_balance, export, ops, presets, render, rotation, tiles, tune};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -319,12 +319,61 @@ fn edit(st: &App, label: &str, f: impl FnOnce(&mut Project, &Inner) -> R<()>) ->
 
 // ---------------------------------------------------------------- import
 
+/// Will the next raw side set the cleaning stages (see `tune::on_arrival`)?
+/// Asked before measuring, which takes seconds and must not hold the project.
+fn matches_on_arrival(st: &App, complete: bool) -> bool {
+    let mut p = st.inner.lock().unwrap().project.clone();
+    if complete && tune::on_arrival(&p) {
+        as_complete(&mut p);
+    }
+    tune::on_arrival(&p)
+}
+
+/// Set a vinyl project up for a whole release in one file.
+fn as_complete(p: &mut Project) {
+    if let Some(m) = media::find(media::COMPLETE_VINYL) {
+        let deck = p.deck.as_deref().and_then(media::find_deck);
+        media::apply_to_project(p, &m, None, deck.as_ref());
+    }
+}
+
+fn view_with_notes(st: &App, inner: &Inner, notes: &[String]) -> R<serde_json::Value> {
+    let mut v = serde_json::to_value(st.view(inner)).map_err(e)?;
+    v["notes"] = serde_json::json!(notes);
+    Ok(v)
+}
+
+/// Measure a side and set every cleaning stage from what is there.
+#[tauri::command]
+pub fn match_record(app: AppHandle, st: State<'_, App>, source_id: u64) -> R<()> {
+    let a = st.inner.lock().unwrap().audio.get(&source_id).cloned().ok_or("add some audio first")?;
+    st.begin_job("match")?;
+    std::thread::spawn(move || {
+        let st = app_state(&app);
+        let r = (|| -> R<serde_json::Value> {
+            progress(&app, "match", 0.2, "Measuring the record");
+            let f = tune::measure(&a);
+            let mut inner = st.inner.lock().unwrap();
+            let mut p = inner.project.clone();
+            if p.medium.preset.family != Family::Vinyl {
+                return Err("this is for vinyl".into());
+            }
+            let notes = tune::match_project(&mut p, source_id, &f);
+            st.commit(&mut inner, p, "Match to this record");
+            view_with_notes(&st, &inner, &notes)
+        })();
+        st.end_job(&app, "match", r);
+    });
+    Ok(())
+}
+
 fn need_dir(inner: &Inner) -> R<PathBuf> {
     inner.dir.clone().ok_or_else(|| "create or open a project first".into())
 }
 
+/// `complete`: each file is a whole release, not a side.
 #[tauri::command]
-pub fn import_files(app: AppHandle, st: State<'_, App>, paths: Vec<String>) -> R<()> {
+pub fn import_files(app: AppHandle, st: State<'_, App>, paths: Vec<String>, complete: Option<bool>) -> R<()> {
     need_dir(&st.inner.lock().unwrap())?;
     st.begin_job("import")?;
     std::thread::spawn(move || {
@@ -337,21 +386,42 @@ pub fn import_files(app: AppHandle, st: State<'_, App>, paths: Vec<String>) -> R
                 let a = Arc::new(audio::decode_file(Path::new(path)).map_err(e)?);
                 loaded.push((path.clone(), a));
             }
-            progress(&app, "import", 0.9, "Analysing");
+            let complete = complete.unwrap_or(false);
+            let found = match loaded.first() {
+                Some((_, a)) if matches_on_arrival(&st, complete) => {
+                    progress(&app, "import", 0.9, "Measuring the record");
+                    Some(tune::measure(a))
+                }
+                _ => None,
+            };
+            progress(&app, "import", 0.95, "Analysing");
             let mut inner = st.inner.lock().unwrap();
             let mut p = inner.project.clone();
+            if complete && tune::on_arrival(&p) {
+                as_complete(&mut p);
+                // the next new project starts out as one too
+                let mut pr = st.prefs.lock().unwrap();
+                pr.last_medium = Some(media::COMPLETE_VINYL.into());
+                pr.save();
+            }
+            let naming = if complete { media::SideNaming::Complete } else { p.medium.preset.side_naming };
+            let mut notes = Vec::new();
             for (path, a) in loaded {
                 let n_sides = p.sources.iter().filter(|s| s.kind != SourceKind::Folder).count();
-                let name = p.medium.preset.side_naming.name(n_sides);
+                let name = naming.name(n_sides);
+                let fresh = tune::on_arrival(&p);
                 let sid = ops::add_source(&mut p, &path, SourceKind::File, true, &name, &a);
                 ops::auto_new_source(&mut p, sid, &a);
+                if let (true, Some(f)) = (fresh, &found) {
+                    notes = tune::match_project(&mut p, sid, f);
+                }
                 // one track per side: boundaries go in by hand
                 ops::whole_source_track(&mut p, sid, &a);
                 tone_on_arrival(&mut p, sid, &a);
                 inner.audio.insert(sid, a);
             }
             st.commit(&mut inner, p, "Import files");
-            Ok(serde_json::to_value(st.view(&inner)).map_err(e)?)
+            view_with_notes(&st, &inner, &notes)
         })();
         st.end_job(&app, "import", r);
     });
@@ -381,18 +451,30 @@ pub fn folder_commit(app: AppHandle, st: State<'_, App>, items: Vec<ImportItem>)
                 progress(&app, "folder", i as f32 / n as f32, &format!("Reading {}", Path::new(&it.path).file_name().unwrap_or_default().to_string_lossy()));
                 loaded.insert(it.path.clone(), Arc::new(audio::decode_file(Path::new(&it.path)).map_err(e)?));
             }
+            let found = match items.iter().find(|i| i.raw) {
+                Some(i) if matches_on_arrival(&st, false) => {
+                    progress(&app, "folder", 0.9, "Measuring the record");
+                    Some(tune::measure(&loaded[&i.path]))
+                }
+                _ => None,
+            };
             progress(&app, "folder", 0.95, "Adding the files");
             let mut inner = st.inner.lock().unwrap();
             let mut p = inner.project.clone();
+            let fresh = tune::on_arrival(&p);
+            let mut notes = Vec::new();
             let added = ops::import_items(&mut p, &items, &mut |path| loaded.get(path).cloned().ok_or_else(|| runout_engine::Error::Project(format!("{path} was not read")))).map_err(e)?;
             if let Some((sid, a)) = added.iter().find(|(sid, _)| p.source(*sid).map(|s| s.raw).unwrap_or(false)) {
                 ops::auto_new_source(&mut p, *sid, a);
+                if let (true, Some(f)) = (fresh, &found) {
+                    notes = tune::match_project(&mut p, *sid, f);
+                }
             }
             for (sid, a) in added {
                 inner.audio.insert(sid, a);
             }
             st.commit(&mut inner, p, "Import folder");
-            Ok(serde_json::to_value(st.view(&inner)).map_err(e)?)
+            view_with_notes(&st, &inner, &notes)
         })();
         st.end_job(&app, "folder", r);
     });
@@ -565,6 +647,15 @@ pub fn auto_stage(st: State<'_, App>, stage: String, track_id: Option<u64>) -> R
                 auto::auto_denoise(&fx, chain_of(p, track_id));
             }
             "channel" => {
+                if p.medium.preset.family == Family::Vinyl {
+                    // a cartridge has no head to tilt, and guitars panned
+                    // apart read as a delay: only the balance is measured
+                    let bass = channel_balance::from_bass(&a);
+                    if !tune::set_balance(chain_of(p, track_id), bass.as_ref()) {
+                        return Err("not enough bass in the middle to read the balance from: set it by ear".into());
+                    }
+                    return Ok(());
+                }
                 let c = chain_of(p, track_id);
                 let az = auto::detect_azimuth(&a).unwrap_or(0.0);
                 let l = a.read_channel(0, 0, a.frames as i64);
@@ -581,6 +672,13 @@ pub fn auto_stage(st: State<'_, App>, stage: String, track_id: Option<u64>) -> R
                 c.eq = Default::default();
             }
             "speed" => {
+                if p.medium.preset.family == Family::Vinyl {
+                    let r = rotation::measure(&a).ok_or("this record lies too flat to read the platter speed from")?;
+                    let s = p.source_mut(sid).ok_or("no side")?;
+                    tune::set_speed(&mut s.fx.speed, &r);
+                    s.fx.analysis.rotation = Some(r);
+                    return Ok(());
+                }
                 // a reference tone at the head, else the hum's mean
                 let t = auto::detect_tone(&a);
                 let err = match t.as_ref().and_then(|t| t.speed_err_pct) {
@@ -1171,8 +1269,9 @@ pub async fn capture_stop(app: AppHandle) -> R<CaptureResult> {
             clear_capture_marker(&st);
             return Err("nothing was recorded: the input sent no audio".into());
         }
-        let view = add_capture(&st, &path, &cap.name, done.emphasis == Some(true))?;
-        Ok(CaptureResult { level_check: false, peak_db: done.peak_db, seconds, clipped: done.clipped, auto_stopped: done.auto_stopped, view: Some(view), bit_perfect: done.bit_perfect, notes: done.notes, rate: done.rate, bits: done.bits })
+        let (view, found) = add_capture(&st, &path, &cap.name, done.emphasis == Some(true))?;
+        let notes = done.notes.into_iter().chain(found).collect();
+        Ok(CaptureResult { level_check: false, peak_db: done.peak_db, seconds, clipped: done.clipped, auto_stopped: done.auto_stopped, view: Some(view), bit_perfect: done.bit_perfect, notes, rate: done.rate, bits: done.bits })
     })
     .await
     .map_err(e)?
@@ -1198,14 +1297,20 @@ fn clear_capture_marker(st: &App) {
     s.save();
 }
 
-fn add_capture(st: &App, path: &Path, name: &str, emphasis: bool) -> R<ProjectView> {
+fn add_capture(st: &App, path: &Path, name: &str, emphasis: bool) -> R<(ProjectView, Vec<String>)> {
     let a = Arc::new(audio::decode_file(path).map_err(e)?);
+    let found = matches_on_arrival(st, false).then(|| tune::measure(&a));
     let mut inner = st.inner.lock().unwrap();
     let dir = inner.dir.clone().ok_or("no project")?;
     let rel = path.strip_prefix(&dir).map(|r| r.to_string_lossy().to_string()).unwrap_or_else(|_| path.to_string_lossy().to_string());
     let mut p = inner.project.clone();
+    let fresh = tune::on_arrival(&p);
     let sid = ops::add_source(&mut p, &rel, SourceKind::Capture, true, name, &a);
     ops::auto_new_source(&mut p, sid, &a);
+    let notes = match &found {
+        Some(f) if fresh => tune::match_project(&mut p, sid, f),
+        _ => Vec::new(),
+    };
     // one track per side: boundaries go in by hand
     ops::whole_source_track(&mut p, sid, &a);
     tone_on_arrival(&mut p, sid, &a);
@@ -1219,7 +1324,7 @@ fn add_capture(st: &App, path: &Path, name: &str, emphasis: bool) -> R<ProjectVi
     if !inner.dirty {
         clear_capture_marker(st);
     }
-    Ok(st.view(&inner))
+    Ok((st.view(&inner), notes))
 }
 
 /// After a crash: repair the half-written capture's header and add it.
@@ -1227,7 +1332,7 @@ fn add_capture(st: &App, path: &Path, name: &str, emphasis: bool) -> R<ProjectVi
 pub fn recover_capture(st: State<'_, App>, path: String, name: Option<String>) -> R<ProjectView> {
     let p = PathBuf::from(&path);
     audio::repair_wav_header(&p).map_err(e)?;
-    let v = add_capture(&st, &p, name.as_deref().unwrap_or("Recovered side"), false)?;
+    let (v, _) = add_capture(&st, &p, name.as_deref().unwrap_or("Recovered side"), false)?;
     // only now: a recovery that failed can be tried again
     *st.recovery.lock().unwrap() = None;
     Ok(v)
@@ -1295,8 +1400,9 @@ pub fn batch_plan(root: String) -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn batch_run(app: AppHandle, st: State<'_, App>, folders: Vec<String>, preset: Option<String>, opts: batch::BatchOptions, medium: Option<String>) -> R<()> {
-    let pr = match preset.as_deref().filter(|s| !s.is_empty()) {
+pub fn batch_run(app: AppHandle, st: State<'_, App>, folders: Vec<String>, preset: Option<String>, mut opts: batch::BatchOptions, medium: Option<String>) -> R<()> {
+    opts.match_record = preset.as_deref() == Some(batch::MATCH) && !opts.cleaned;
+    let pr = match preset.as_deref().filter(|s| !s.is_empty() && *s != batch::MATCH) {
         Some(id) => Some(presets::find(id).ok_or("no such preset")?),
         None => None,
     };

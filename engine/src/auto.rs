@@ -6,8 +6,9 @@
 use crate::analysis::ToneInfo;
 use crate::audio::SourceAudio;
 use crate::chain::{Chain, SourceFx, WowRef};
-use crate::dsp::{azimuth, declick, denoise, wow};
+use crate::dsp::{azimuth, declick, denoise, ticks, wow};
 use crate::project::SplitSettings;
+use crate::{groove_noise, tune};
 
 fn rms_db(x: &[f32]) -> f32 {
     if x.is_empty() {
@@ -78,7 +79,9 @@ pub fn detect_hum(src: &SourceAudio) -> Option<f32> {
 }
 
 /// Find the quietest non-silent 1.5 s stretch in the lead-in or run-out and
-/// learn a noise profile from it.
+/// learn a noise profile from it. When that is music, the bare groove between
+/// songs will do. None when the side has neither: no profile does less harm
+/// than one learned from an audience.
 pub fn learn_noise(src: &SourceAudio) -> Option<denoise::NoiseProfile> {
     let rate = src.rate as usize;
     let win = rate * 3 / 2;
@@ -114,8 +117,16 @@ pub fn learn_noise(src: &SourceAudio) -> Option<denoise::NoiseProfile> {
         consider(s);
         s += step;
     }
-    let (_, s) = best?;
-    learn_noise_at(src, s, s + win)
+    // a clip this short has too little in it to say what is music
+    let clip = src.frames < rate * 30;
+    let levels = groove_noise::levels(src);
+    if let Some((_, s)) = best {
+        if clip || levels.bare_at_edge(s, s + win) {
+            return learn_noise_at(src, s, s + win);
+        }
+    }
+    let (a, b) = levels.bare_anywhere()?;
+    learn_noise_at(src, a, b)
 }
 
 pub fn learn_noise_at(src: &SourceAudio, a: usize, b: usize) -> Option<denoise::NoiseProfile> {
@@ -225,14 +236,14 @@ pub fn digital_errors(src: &SourceAudio, min_run: usize, max_ms: f32) -> Vec<cra
     out
 }
 
-/// Click density per second at a default threshold, on a 20 s sample.
+/// Clicks per second that stand alone, on a 20 s sample.
 pub fn click_density(src: &SourceAudio) -> f32 {
     let rate = src.rate as usize;
     let len = (rate * 20).min(src.frames);
     let s = src.frames.saturating_sub(len) / 2;
     let mut x = src.read_channel(0, s as i64, (s + len) as i64);
     let order = (rate / 2000).clamp(16, 48);
-    let clicks = declick::process(&mut x, s as i64, &declick::ClickParams { threshold_db: 13.0, max_len: rate / 500, order, passes: 1 });
+    let clicks = ticks::process(&mut x, s as i64, &ticks::TickParams { threshold_db: 11.0, max_len: rate / 500, order, isolation_db: 4.0, rate: src.rate });
     clicks.len() as f32 / (len as f32 / rate as f32)
 }
 
@@ -269,26 +280,11 @@ pub fn auto_source(src: &SourceAudio, fx: &mut SourceFx, chain: &mut Chain) {
 }
 
 pub fn auto_declick(src: &SourceAudio, chain: &mut Chain) {
-    let d = click_density(src);
-    chain.declick.enabled = true;
-    // Busy records get a slightly lower threshold and longer clicks allowed.
-    if d > 20.0 {
-        chain.declick.threshold_db = 11.5;
-        chain.declick.max_len_ms = 3.0;
-    } else if d > 5.0 {
-        chain.declick.threshold_db = 12.5;
-        chain.declick.max_len_ms = 2.5;
-    } else {
-        chain.declick.threshold_db = 13.5;
-        chain.declick.max_len_ms = 2.0;
-    }
+    tune::set_declick(chain, tune::is_crackly(src));
 }
 
 pub fn auto_decrackle(src: &SourceAudio, chain: &mut Chain) {
-    let d = click_density(src);
-    chain.decrackle.enabled = d > 2.0;
-    chain.decrackle.threshold_db = if d > 30.0 { 9.5 } else { 10.5 };
-    chain.decrackle.max_len_ms = 0.25;
+    tune::set_decrackle(chain, tune::is_crackly(src));
 }
 
 pub fn auto_rumble(src: &SourceAudio, chain: &mut Chain) {
@@ -299,13 +295,7 @@ pub fn auto_rumble(src: &SourceAudio, chain: &mut Chain) {
 }
 
 pub fn auto_denoise(fx: &SourceFx, chain: &mut Chain) {
-    chain.denoise.enabled = fx.noise.is_some();
-    if let Some(p) = &fx.noise {
-        // Gentle by default: more reduction only for a clearly noisy surface.
-        let lvl = p.level_db();
-        chain.denoise.reduction_db = ((lvl + 78.0) / 2.5).clamp(3.0, 10.0).round();
-        chain.denoise.smoothing_pct = 50.0;
-    }
+    tune::set_denoise(chain, fx.noise.as_ref());
 }
 
 /// Split threshold: 10 dB above the surface noise between songs.

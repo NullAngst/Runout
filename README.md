@@ -8,13 +8,13 @@ It ships as an AppImage, built by GitHub Actions. There is also a headless `runo
 
 ## What it does
 
-**Input.** Record straight from the source with auto-stop at the end (the run-out groove, the end of the tape, or digital silence), import WAV, FLAC, AIFF, OGG or MP3 files (one per side works best), or import a folder of tracks that are already split. Folder import reads disc and track tags, falls back to natural filename order (`2 - Song.flac` before `10 - Song.flac`), treats subfolders like `Disc 1` as discs, and asks whether the files are Raw or already Cleaned. A capture that passes 4 GB switches to RF64 on its own, so a long reel at 96 kHz never hits the WAV size limit.
+**Input.** Record straight from the source with auto-stop at the end (the run-out groove, the end of the tape, or digital silence), import WAV, FLAC, AIFF, OGG or MP3 files (one per side, or the whole release in one file as a complete capture), or import a folder of tracks that are already split. Folder import reads disc and track tags, falls back to natural filename order (`2 - Song.flac` before `10 - Song.flac`), treats subfolders like `Disc 1` as discs, and asks whether the files are Raw or already Cleaned. A capture that passes 4 GB switches to RF64 on its own, so a long reel at 96 kHz never hits the WAV size limit.
 
-**Split.** Nothing splits by itself, ever. A capture or an import arrives as one track per side (or program, reel, tape), and you put the boundaries in: press M while listening to drop one at the playhead, select a stretch and press T, drag boundaries, merge and delete tracks. There is no auto-split button. Track edges play as captured: no fade, no mute, so a live recording runs straight through every track change. Fades at track edges are an option in the Split step (50 ms in, 500 ms out to start with, per track after that). A tracklist lookup on MusicBrainz fills in titles, filtered by the medium's format, and can snap boundaries to the track lengths.
+**Split.** Nothing splits by itself, ever. A capture or an import arrives as one track per side (or program, reel, tape; a complete capture is one track), and you put the boundaries in: press M while listening to drop one at the playhead, select a stretch and press T, drag boundaries, merge and delete tracks. There is no auto-split button. Track edges play as captured: no fade, no mute, so a live recording runs straight through every track change. Fades at track edges are an option in the Split step (50 ms in, 500 ms out to start with, per track after that). A tracklist lookup on MusicBrainz fills in titles, filtered by the medium's format, and can snap boundaries to the track lengths.
 
 **Cut.** Select a stretch on the waveform and press Delete (or K, or Ctrl+X) to take it out: a cough, a dropout, a bad splice, a tuning break. Export removes it with a 20 ms crossfade and playback jumps over it. Cuts are listed in the Split step, where Put back undoes one, and they show hatched on the timeline.
 
-**Clean.** A fixed chain, in this order, because the order is part of the result. The medium decides which stages show; vinyl shows exactly what Runout always had.
+**Clean.** A fixed chain, in this order, because the order is part of the result. The medium decides which stages show; vinyl hides the tape stages.
 
 1. DC offset removal (always on, analog only)
 2. Speed and pitch, plus wow and flutter (rpm, cm/s or ips; a deck's speed error, a reference tone or a known track length; wow tracked from recorded hum or a test tone)
@@ -22,14 +22,14 @@ It ships as an AppImage, built by GitHub Actions. There is also a headless `runo
 4. Channel mode: stereo, mono sum, one channel, or best channel auto
 5. Playback EQ correction (cassette 120 and 70 us, reel NAB and IEC, 78 curves, custom)
 6. DNR: noise reduction decode, B-type or dbx II (tape)
-7. Rumble filter, called High-pass for tape
+7. Rumble filter, called High-pass for tape. For records it can also fold the deep bass to mono, where only warp and rumble differ between the channels
 8. Hum and buzz (50, 60 or 59.94 Hz and harmonics, detected automatically)
 9. Dropout repair (tape)
-10. Declick (autoregressive model, LSAR interpolation)
+10. Declick (autoregressive model: rebuilds the edge of a click, solves for its tail and subtracts it, and leaves guitars, drums and applause alone)
 11. Decrackle (same idea, tuned for dense tiny ticks)
 12. Manual repair (select a region, or paint a band on the spectrogram)
 13. Declip (off unless clipping is found)
-14. Denoise (spectral subtraction, profile learned from the lead-in or a stretch of plain hiss)
+14. Denoise (spectral subtraction, profile learned from bare groove or a stretch of plain hiss; off when there is none)
 15. Band limit (the medium's real bandwidth, so the hiss above it goes)
 16. Channel tools (balance, swap, and azimuth for vinyl)
 17. EQ (shelves plus parametric bands)
@@ -37,7 +37,7 @@ It ships as an AppImage, built by GitHub Actions. There is also a headless `runo
 
 Digital media get their own short chain: error repair, de-emphasis, manual repair, leveling. With every stage off, the export is bit-identical to what came off the S/PDIF input.
 
-Every stage has an Auto button where one makes sense. Any track can get its own settings. A/B switches between original and processed at the same playhead, and Listen to removed plays only what the chain took out. If you hear music in it, a setting is too aggressive.
+**Match to this record** measures a record and sets these stages from what is there; see Record notes. Every stage has an Auto button where one makes sense. Any track can get its own settings. A/B switches between original and processed at the same playhead, and Listen to removed plays only what the chain took out. If you hear music in it, a setting is too aggressive.
 
 **Level.** Off by default: every track plays and exports at its captured level, with no gain and no limiter. Switch it on in the Level step and each track is measured in LUFS (ITU-R BS.1770), gained to a target (-14 LUFS to start with) and run through a 4x oversampled true-peak limiter with a hard ceiling (-1.0 dBTP). The limiter may take at most 3 dB off a peak by default; a track that needs more stops short of the target instead of getting squashed, and the report flags it. Track mode or album mode. For a live recording, album mode is the one that keeps the crowd at the same level from song to song.
 
@@ -91,7 +91,7 @@ Every project has one medium, picked when you create it and changeable later wit
 
 | Family | Media |
 |---|---|
-| Vinyl | LP 33 1/3, Single 45, Mono LP, 78 rpm |
+| Vinyl | LP 33 1/3, Complete Capture, Single 45, Mono LP, 78 rpm |
 | Cassette | Type I, Type II / IV, Spoken word, Microcassette |
 | Cartridge | 8-track |
 | Reel | 1/4" half-track, 1/4" quarter-track, full-track mono |
@@ -117,10 +117,18 @@ Deck profiles live in Settings. Measure fills one in from the open project: capt
 - **Wow and flutter** needs a stable reference recorded on the tape: mains hum that got onto it when it was made, or a test tone. Without one it does nothing and says so. Hum from your own capture chain is rock steady and useless as a reference; Runout spots that and tells you. With a 3150 Hz tone it also reports weighted wow and flutter. The weighting follows IEC 60386 approximately, so treat it as a close reading, not a lab certificate.
 - **Speed.** A deck profile, a reference tone at the head of the tape, or a known length (select a track, type `3:41` under Known length) all set the same speed trim.
 - **8-track.** Press Find program changes in the Split step. It lists them and splits nothing: put a boundary at each one you want with Boundary here. When a song runs through a change, Join puts the halves back together with a short crossfade.
-- **Overlays.** Speed, azimuth and dropout maps show under the waveform once Analyze has run; toggle them in the timeline header. `[` and `]` hop between every event in view: clicks, dropouts, errors, program changes.
+- **Overlays.** Speed, azimuth and dropout maps show under the waveform once Analyze has run; toggle them in the timeline header. `[` and `]` hop between every event in view: clicks, dropouts, errors, program changes, flips.
 
 ### Record notes
 
+- **Complete capture.** I record a whole release in Audacity, cut the gaps at the flips and record changes, and import one big file. For that, pick Complete Capture - Vinyl as the medium, or press **Complete capture** in the Import section. Nothing gets called Side A, it arrives as one track, and the info file takes the speed off the record. The next new project starts out the same way.
+- **Match to this record** sets the stages by measuring instead of guessing. It runs by itself on the first raw capture or import of a new vinyl project, unless you picked a condition or changed the settings first, and the button in the Clean step runs it any time. It takes a few seconds per half hour and lists what it found. Everything it sets is yours to change after.
+  - *Speed.* No record is perfectly flat, and the warp repeats once per turn, so it says how fast the platter ran. It is only reported. Auto on the Speed card corrects it, since that means resampling. A very flat record gives no reading.
+  - *Balance.* Records are cut with deep bass in the middle, so a level difference there comes from the cartridge or the preamp.
+  - *Surface noise.* Learned from bare groove: a lead-in, a run-out, or a gap of 0.15 s or more anywhere. A live record cut tight has none, and then Denoise stays off, because learning from the audience takes the audience out of everything. If you know where there is some, select it and press Learn.
+  - *Clicks.* Declick is set to spare the music. Decrackle only goes on for a record that crackles all the way through.
+- **Declick, Stand out by.** How far a click has to stand above what is around it, 4 dB to start with. The price: a small click right under a loud guitar is left in, where it is also hardest to hear. Lower it for more, or set it to 0 to repair every edge like older versions did. If Hear only what is removed plays music, turn it up.
+- **Flips.** Every side has a warp of its own, so where the pattern changes, the record was turned over or changed. Those spots are marked on the timeline and listed in the Split step. They split nothing. Needs about 8 turns of each side, and sides warped enough to tell apart.
 - **Mono LP** sums the channels by default, which cancels the vertical noise a mono groove cannot carry. Best channel auto is there for a record with one worn wall.
 - **78s need a wider stylus than LPs.** A 78 played with an LP stylus rides the groove bottom and sounds awful no matter what the software does. The 78 preset offers 78.26, 77.92, 78 and 80 rpm plus custom, heavier declick and decrackle, best channel mono, the band limit on, and playback EQ correction from RIAA to the record's own curve.
 
@@ -151,7 +159,7 @@ That's it. It bundles WebKitGTK, so it's big, roughly 80 to 120 MB. It runs on a
 
    DO NOT MOVE OR RENAME ANYTHING INSIDE THE `.runout` FOLDER BY HAND. The project points at `captures/Side A.wav` and friends by path; break that and those sides open with no audio, with a message naming them. Put the files back and open the project again. Moving the whole `.runout` folder is fine.
 2. **Capture/Import.** Pick your input. My AT-LP120XUSB shows up as a USB Audio device and my Onkyo cassette deck goes into a line input over RCA; the app remembers the device per capture path. It depends on your setup. If the picked input is unplugged, recording refuses to start instead of taking whatever input is left. Press **Capture level check** (C), play the loudest part for 20 seconds, and read the headroom. Then **Record Side A** (Ctrl+R), flip, record Side B. The record button follows the medium's naming: Side A/B, Program 1 to 4, Reel 1, Tape. Shift+Space stops a recording from any step.
-3. **Split.** Each side arrives as one track. Press M where a song ends while listening. **Look up tracklist** (Ctrl+L) if MusicBrainz knows the release. Select anything you want gone and press Delete to cut it.
+3. **Split.** Each side arrives as one track, and so does a complete capture. Press M where a song ends while listening. **Look up tracklist** (Ctrl+L) if MusicBrainz knows the release. Select anything you want gone and press Delete to cut it.
 4. **Clean.** Press **Analyze** (Ctrl+Enter). That fills the click and dropout maps, measures the wow and azimuth curves when those stages are on, and fills the loudness numbers. Listen, flip A/B (A), and check Listen to removed (R). Use `[` and `]` to hop between events.
 5. **Level.** Off unless you switch it on. Analyze again if you changed settings.
 6. **Export** (Ctrl+E). Albums and mixtapes need every title filled in before export starts. Recordings name untitled parts Part 1, Part 2 and so on. Every file is read back and checked, and `checksums.sha256` is written next to them.
@@ -178,6 +186,9 @@ Some examples:
 ```
 # the CI smoke test: vinyl, tape and digital chains on generated signals
 runout --self-test
+
+# a whole release in one file: measure the record, set the stages from that
+runout process --medium vinyl-complete --preset auto live_album.flac
 
 # one folder of old rips, worn record settings
 runout process --preset worn-70s ~/Music/Old/Album/
@@ -274,14 +285,14 @@ NEVER REGENERATE THE GOLDENS. If a vinyl golden fails, the code is wrong, not th
 Nothing builds or releases on a push or a tag push. Pushes to main and pull requests only run the checks in `.github/workflows/checks.yml` (engine tests, the UI type check, app tests and the self-test).
 
 1. Add an entry for the release at the top of `CHANGELOG.md`, since the build uses the newest entry as the release notes.
-2. Bump the version in `package.json`, `app/tauri.conf.json` and the three `Cargo.toml` files (engine, app, cli).
+2. Bump the version in `package.json`, `app/tauri.conf.json` and the three `Cargo.toml` files (engine, app, cli), so builds from source say it too. The workflow sets it from the tag either way.
 3. On GitHub, go to Releases and press Draft a new release.
-4. Under Choose a tag, type a new tag like `V1.2.0` and pick Create new tag on publish.
+4. Under Choose a tag, type a new tag like `v1.4.0` and pick Create new tag on publish.
 5. Give it a title and publish it. The notes can stay empty; the build fills them in.
 6. Go to Actions and click the Build AppImage workflow.
 7. Press Run workflow, pick the tag you just made under "Use workflow from", and run it.
 
-The workflow in `.github/workflows/build.yml` stops with a clear message if it was run on a branch instead of a tag, or if no release exists for that tag yet. Otherwise it installs the build packages, runs the engine tests, builds the AppImage, runs the app tests and `runout --self-test`, attaches the AppImage to that release with `gh release upload --clobber` (so running it again on the same tag replaces the file), and sets the release notes from the newest entry in `CHANGELOG.md`.
+The workflow in `.github/workflows/build.yml` stops with a clear message if it was run on a branch instead of a tag, or if no release exists for that tag yet. Otherwise it sets the version from the tag, installs the build packages, runs the engine tests, builds the AppImage, runs the app tests and `runout --self-test`, attaches the AppImage to that release with `gh release upload --clobber` (so running it again on the same tag replaces the file), and sets the release notes from the newest entry in `CHANGELOG.md`.
 
 It builds on `ubuntu-22.04`, the oldest runner GitHub still offers, since the AppImage only runs where glibc is at least as new as the build machine's. That runner is in deprecated support until 17 April 2027. After that, change `runs-on` to `ubuntu-24.04`.
 
@@ -305,7 +316,8 @@ Nothing is pinned. There is no `Cargo.lock` or `package-lock.json` in the repo, 
 - **FLAC encoding** uses flacenc's default settings with 4096-sample blocks. flacenc has no numbered levels; on the test material its files came out about 1% smaller than ffmpeg's level 5, so "level 5 or better" is fair.
 - **Speed and wow correction** use the engine's own windowed-sinc interpolator rather than rubato, because preview blocks need to read the source at exact absolute positions.
 - **Playback EQ curves** are built from analog time constants as first-order sections matched at DC and a reference frequency, which tracks the analog curve closer than a plain bilinear transform near the top of the band. The 78 curves come from a cited table, named in `engine/src/dsp/tape_eq.rs`.
-- **Off-center pressing correction** is not in yet.
+- **Off-center pressing correction** is not in yet. Match to this record sees the once-per-turn pattern, but not how far the pitch swings with it.
+- **Declick does not find everything.** In loud passages it gets nearly every click that reaches -12 dBFS, about four in five at -18, and two in five at -24. In quiet passages it gets most from -36 up. Those are counts of clicks put in on purpose, at known levels.
 
 ## Layout
 

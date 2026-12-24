@@ -6,7 +6,7 @@ use crate::export::{self, ExportResult, Sources};
 use crate::ops;
 use crate::presets::{self, Preset};
 use crate::project::{self, Project, SourceKind};
-use crate::{auto, media, Result};
+use crate::{auto, media, tune, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -28,6 +28,31 @@ pub struct BatchOptions {
     pub no_level: bool,
     /// Fade every track in and out at its edges. Off by default.
     pub fades: bool,
+    /// Vinyl: measure each album and set the stages from what is there,
+    /// instead of a preset. See `tune`.
+    pub match_record: bool,
+}
+
+/// The name that asks for it where a condition preset goes.
+pub const MATCH: &str = "auto";
+
+fn match_record(p: &mut Project, sources: &Sources, log: &(dyn Fn(String) + Sync)) -> Result<()> {
+    if p.medium.preset.family != media::Family::Vinyl {
+        return Err(crate::Error::Project(format!("the {MATCH} preset is for vinyl, and this is set to {}", p.medium.preset.name)));
+    }
+    let raw: Vec<u64> = p.sources.iter().filter(|s| s.raw).map(|s| s.id).collect();
+    let Some(first) = raw.first() else { return Ok(()) };
+    for n in tune::match_project(p, *first, &tune::measure(&sources[first])) {
+        log(n);
+    }
+    // the settings are the album's; the noise is each side's own
+    for sid in &raw[1..] {
+        let noise = auto::learn_noise(&sources[sid]);
+        if let Some(s) = p.source_mut(*sid) {
+            s.fx.noise = noise;
+        }
+    }
+    Ok(())
 }
 
 /// Build a project from a folder the way the app's folder import does.
@@ -59,6 +84,9 @@ pub fn folder_project_in(mut p: Project, dir: &Path, opts: &BatchOptions, preset
     }
     for (sid, a) in added {
         sources.insert(sid, a);
+    }
+    if opts.match_record {
+        match_record(&mut p, &sources, log)?;
     }
     apply_options(&mut p, opts);
     Ok((p, sources))
@@ -202,6 +230,9 @@ pub fn job_project(job: &[PathBuf], o: &JobOptions, preset: Option<&Preset>, log
         }
         if let Some(pr) = preset {
             p.chain = presets::apply(&p.chain, pr);
+        }
+        if o.batch.match_record {
+            match_record(&mut p, &sources, log)?;
         }
         // tape and digital measurements (wow, azimuth, best channel, errors)
         let mut ids: Vec<u64> = sources.keys().copied().collect();

@@ -15,9 +15,15 @@ use crate::analysis::{EventKind, TapeAnalysis};
 use crate::audio::SourceAudio;
 use crate::dsp::nr::NrKind;
 use crate::dsp::tape_eq::{self, Curve};
-use crate::dsp::{azimuth, biquad, declick, denoise, dropout, nr, resample};
+use crate::dsp::{azimuth, biquad, declick, denoise, dropout, nr, resample, ticks};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+
+/// A setting added later is only written when it is used, so chains saved
+/// before it stay as they were.
+fn off(v: &f32) -> bool {
+    *v == 0.0
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -27,10 +33,15 @@ pub struct Rumble {
     /// 12, 24, 36 or 48 dB/octave.
     pub slope_db_oct: u32,
     pub linear_phase: bool,
+    /// Fold everything below this to the middle, Hz. 0 leaves it. Records are
+    /// cut with deep bass in the middle, so what differs between the channels
+    /// down there is warp and rumble.
+    #[serde(skip_serializing_if = "off")]
+    pub mono_below_hz: f32,
 }
 impl Default for Rumble {
     fn default() -> Self {
-        Rumble { enabled: true, freq_hz: 20.0, slope_db_oct: 24, linear_phase: false }
+        Rumble { enabled: true, freq_hz: 20.0, slope_db_oct: 24, linear_phase: false, mono_below_hz: 0.0 }
     }
 }
 
@@ -60,10 +71,14 @@ pub struct Declick {
     /// How far above the residual noise a sample must be to count as a click. Lower catches more.
     pub threshold_db: f32,
     pub max_len_ms: f32,
+    /// How far a click must stand above what is around it, dB, or it is taken
+    /// for music. 0 turns the check off and repairs every edge found.
+    #[serde(skip_serializing_if = "off")]
+    pub isolation_db: f32,
 }
 impl Default for Declick {
     fn default() -> Self {
-        Declick { enabled: true, threshold_db: 13.0, max_len_ms: 2.0 }
+        Declick { enabled: true, threshold_db: 13.0, max_len_ms: 2.0, isolation_db: 0.0 }
     }
 }
 
@@ -430,6 +445,8 @@ impl Chain {
             && self.band_limit == BandLimit::default()
             && self.error_repair == ErrorRepair::default()
             && self.deemphasis == Deemphasis::default()
+            && self.rumble.mono_below_hz == 0.0
+            && self.declick.isolation_db == 0.0
             && !self.digital
     }
 
@@ -874,6 +891,18 @@ pub fn render(req: &RenderReq) -> RenderOut {
                 biquad::run_cascade(&mut s, c);
             }
         });
+        // the difference between the channels loses its bass. Zero phase, so
+        // that what stays lines up with the sum it goes back onto.
+        if ch.rumble.mono_below_hz > 0.0 && buf.len() == 2 {
+            let hp = biquad::butter_highpass(fs, ch.rumble.mono_below_hz.clamp(20.0, 300.0) as f64, 2);
+            let mut side: Vec<f32> = buf[0].iter().zip(&buf[1]).map(|(l, r)| 0.5 * (l - r)).collect();
+            let was = side.clone();
+            biquad::run_cascade_zero_phase(&hp, &mut side);
+            for (i, (s, w)) in side.iter().zip(&was).enumerate() {
+                buf[0][i] += s - w;
+                buf[1][i] -= s - w;
+            }
+        }
     }
 
     // 8. hum and buzz
@@ -957,7 +986,12 @@ pub fn render(req: &RenderReq) -> RenderOut {
                     order,
                     passes: 2,
                 };
-                for k in declick::process(c, a, &p) {
+                let found = if dc.isolation_db > 0.0 {
+                    ticks::process(c, a, &ticks::TickParams { threshold_db: p.threshold_db, max_len: p.max_len, order, isolation_db: dc.isolation_db.min(24.0), rate })
+                } else {
+                    declick::process(c, a, &p)
+                };
+                for k in found {
                     hits.push(ClickHit { pos: a + k.pos as i64, len: k.len as u32, size: k.size, crackle: false });
                 }
             }

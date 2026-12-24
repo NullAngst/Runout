@@ -35,6 +35,8 @@ USAGE
       next to them.
       --medium ID       medium preset (default vinyl-lp); see runout media
       --deck NAME       deck profile to apply
+      --preset auto     vinyl: measure each album and set the stages from what
+                        is there
       --preset NAME     condition preset: clean-modern, light-wear, worn-70s,
                         cassette-clean, cassette-worn, ..., or a saved preset
       --split           split each file on the medium's split strategy
@@ -253,6 +255,7 @@ fn process(args: &[String]) -> Result<(), String> {
         return Err("nothing to process".into());
     }
     let preset = match &o.preset {
+        Some(n) if n == batch::MATCH => None,
         Some(n) => Some(presets::find(n).ok_or_else(|| format!("no preset called {n}; see runout presets"))?),
         None => None,
     };
@@ -294,6 +297,7 @@ fn job_options(o: &Opts) -> batch::JobOptions {
             level: o.level,
             no_level: false,
             fades: o.fades,
+            match_record: o.preset.as_deref() == Some(batch::MATCH) && !o.cleaned,
         },
         medium: o.medium.clone(),
         deck: o.deck.clone(),
@@ -338,8 +342,21 @@ fn analyze(args: &[String]) -> Result<(), String> {
         println!("{}", path.display());
         println!("  {} Hz, {} ch, {}-bit, {:.1} s", a.rate, a.channels, a.bits, a.duration());
         println!("  loudness {:.1} LUFS, LRA {:.1} LU, true peak {:.2} dBTP, sample peak {:.2} dBFS", l.integrated, l.lra, l.true_peak, l.sample_peak);
-        println!("  noise floor {:.1} dBFS", runout_engine::dsp::loudness::noise_floor_db(&ch, a.rate));
+        println!("  quietest part {:.1} dBFS", runout_engine::dsp::loudness::noise_floor_db(&ch, a.rate));
         println!("  clicks about {:.1} per second", auto::click_density(&a));
+        match auto::learn_noise(&a) {
+            Some(n) => println!("  bare groove or gap at {:.1} s: noise at {:.1} dBFS above 300 Hz", n.from_s, n.level_above(300.0)),
+            None => println!("  no bare groove or gap to measure the noise in"),
+        }
+        if let Some(r) = runout_engine::rotation::measure(&a) {
+            println!("  platter at {:.2} rpm ({:+.2}% off {})", r.rpm, r.err_pct, runout_engine::tune::rpm_name(r.nominal));
+            for s in &r.joins_s {
+                println!("  record turned over or changed at {}:{:04.1}", *s as u64 / 60, s % 60.0);
+            }
+        }
+        if let Some(b) = runout_engine::channel_balance::from_bass(&a) {
+            println!("  left {:+.1} dB against right, from the bass", b.left_db);
+        }
         match auto::detect_hum(&a) {
             Some(f) => println!("  hum at {f} Hz"),
             None => println!("  no mains hum found"),

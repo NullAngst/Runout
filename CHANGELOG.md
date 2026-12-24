@@ -1,6 +1,21 @@
 # Changelog
 
-## 2026.12.23 - Code review: lost work, stuck playback and overwritten files fixed
+## 2026.12.24 - v1.4.0 - Cleaning that leaves the music alone, and complete captures
+
+* Declick tells a click from a guitar. A click stands alone and the sound around it is ordinary once it is gone; a guitar, a drum or applause throws up one sharp edge after another. The old way repaired those too, dozens a second on loud records, and dulled them. The new setting is Stand out by, on the Declick card. Projects and presets from before keep the old way until you turn it up from 0
+* Declick takes out the tail of a click along with its edge. The old repair left the tail, which is a soft thud
+* New: Match to this record, in the Clean step. It measures speed, balance, bass, surface noise, hum, clipping and crackle, sets the stages from that, and lists what it found. The first raw capture or import of a new vinyl project is matched by itself, unless you picked a condition or changed the settings. `runout process --preset auto` and batch mode do it too
+* New: Complete Capture - Vinyl, for a whole release in one file with the flips and record changes already cut out. Pick it as the medium, or press Complete capture in the Import section. Nothing is called Side A, it arrives as one track, and splitting is by hand like always
+* New: flips and record changes are marked on the timeline, read off the warp of the record. They are only marks: `[` and `]` hop to them, Boundary here splits at one, and Smooth crossfades over the tick a hard cut leaves
+* New: Mono below, on the Rumble card. Records are cut with deep bass in the middle, so what differs between the channels down there is warp and rumble. Folding it to mono takes that out and leaves the bass
+* Auto on Speed works for records. The warp repeats once per turn, which gives the speed of the platter to a few hundredths of a percent
+* Auto on Channel tools reads the balance from the bass for records, and no longer sets a channel delay. Guitars panned apart read as one
+* Denoise is never taught music. With no lead-in in the file, it used to learn from the quietest music and take that out of everything. Now it looks for bare groove anywhere in the file, and stays off when there is none
+* Auto on Denoise goes by the hiss, not the rumble, so it no longer turns itself up for a warped record
+* The report says Quietest part instead of Noise floor when a track never gets quiet enough to hear the noise, since that number is music or audience. When there is bare groove elsewhere in the file, it gives the surface noise from that
+* The AppImage and the reports say the version of the release they came from. The build takes it from the tag now, since 1.3.0 still called itself 1.2.0
+
+## 2026.12.23 - v1.3.0 - Code review: lost work, stuck playback and overwritten files fixed
 
 * Opening another project asks about unsaved changes first, the same as New project and closing the window. The question has a Cancel button now, and nothing is left behind when saving fails
 * A project with a missing or unreadable audio file opens anyway and names the file. Before, one missing file kept the whole project from opening

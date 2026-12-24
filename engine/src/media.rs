@@ -72,6 +72,8 @@ pub enum SideNaming {
     Reel,
     /// Tape, Tape 2
     Tape,
+    /// One file holds everything: there are no sides to name.
+    Complete,
 }
 
 impl SideNaming {
@@ -91,6 +93,8 @@ impl SideNaming {
                     format!("Tape {}", n + 1)
                 }
             }
+            SideNaming::Complete if n == 0 => "Complete capture".into(),
+            SideNaming::Complete => format!("Complete capture {}", n + 1),
         }
     }
 }
@@ -329,12 +333,20 @@ fn digital_base(id: &str, name: &str, tag: &str, rate: u32) -> MediumPreset {
     }
 }
 
+/// A whole release captured into one file.
+pub const COMPLETE_VINYL: &str = "vinyl-complete";
+
 /// Every built-in medium preset, in picker order.
 pub fn builtin() -> Vec<MediumPreset> {
     let mut v = Vec::new();
 
     // Vinyl
     v.push(vinyl_lp());
+    let mut m = vinyl_base(COMPLETE_VINYL, "Complete Capture - Vinyl", 33.333, vec![33.333, 45.0, 78.26]);
+    m.side_naming = SideNaming::Complete;
+    m.capture.stop = StopRule::Never;
+    m.notes = "A whole release in one file, with the flips and record changes already cut out. Nothing is labeled by side. The speed is read off the record.".into();
+    v.push(m);
     v.push(vinyl_base("vinyl-45", "Vinyl Single 45", 45.0, vec![45.0, 33.333]));
     let mut m = vinyl_base("vinyl-mono-lp", "Vinyl Mono LP", 33.333, vec![33.333, 45.0]);
     mono(&mut m.chain, ChannelModeKind::MonoSum);

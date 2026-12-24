@@ -39,6 +39,8 @@ export const ui = $state({
   status: 'Ready.',
   scope: 'all' as 'all' | 'track',
   captureCmd: null as null | 'record' | 'check',
+  /** What measuring the record found and set, one line each. */
+  found: [] as string[],
   /** A crash recovery under way: it ends once the project has opened. */
   recovering: null as null | { path: string | null; name: string | null },
   /** The theme picked: system, light, dark, verdigris, kawaii-light, kawaii-dark. */
@@ -113,6 +115,9 @@ export function medium(): MediumPreset | null {
 export function family(): Family {
   return ui.view?.project.medium.preset.family ?? 'vinyl';
 }
+
+/** One file holds the whole release: nothing is labeled by side. */
+export const isComplete = () => medium()?.side_naming === 'complete';
 
 export const isTape = (f: Family) => f === 'cassette' || f === 'cartridge' || f === 'reel' || f === 'video';
 

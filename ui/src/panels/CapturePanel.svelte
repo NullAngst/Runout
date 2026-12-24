@@ -17,6 +17,7 @@
       case 'program': return `Program ${i + 1}`;
       case 'reel': return `Reel ${i + 1}`;
       case 'tape': return i === 0 ? 'Tape' : `Tape ${i + 1}`;
+      case 'complete': return i ? `Complete capture ${i + 1}` : 'Complete capture';
       default: return `Side ${i < 26 ? String.fromCharCode(65 + i) : i + 1}`;
     }
   }
@@ -45,6 +46,7 @@
   // over whatever is being typed or picked.
   const nextName = $derived(sideName(m?.side_naming ?? 'side_ab', sides.length));
   const path = $derived(m?.capture.path);
+  const complete = $derived(m?.side_naming === 'complete');
   let name = $state('');
   $effect(() => {
     name = nextName;
@@ -137,7 +139,7 @@
     <p class="muted small">Digital levels are what they are: no level check. Close anything else using the card first, since the hw device is exclusive.</p>
   {/if}
 
-  <label class="col"><span>{m?.side_naming === 'program' ? 'Program name' : m?.side_naming === 'reel' ? 'Reel name' : m?.side_naming === 'tape' ? 'Tape name' : 'Side name'}</span><input type="text" bind:value={name} disabled={cap.active} onkeydown={(e) => e.stopPropagation()} /></label>
+  <label class="col"><span>{m?.side_naming === 'program' ? 'Program name' : m?.side_naming === 'reel' ? 'Reel name' : m?.side_naming === 'tape' ? 'Tape name' : complete ? 'Name' : 'Side name'}</span><input type="text" bind:value={name} disabled={cap.active} onkeydown={(e) => e.stopPropagation()} /></label>
   {#if stopRule !== 'never'}
     <label class="row" title="Stop by itself once the end has lasted this long, so you can walk away">
       <input type="checkbox" bind:checked={autoStop} disabled={cap.active} />
@@ -153,12 +155,15 @@
   {:else}
     <button class="primary" disabled={!ui.view?.dir} onclick={record} title="Record this into the project folder">Record {name}<span class="key">Ctrl+R</span></button>
   {/if}
-  <p class="muted small">{vinyl ? 'Record by side: Side A, flip, Side B.' : m?.side_naming === 'program' ? 'Record by program: Program 1 to 4.' : m?.side_naming === 'side_ab' ? 'Record by side: Side A, turn the tape over, Side B.' : 'Record each one in turn.'} The raw WAV is written as it records and is never changed. Each one arrives as a single track: split it in the Split step.</p>
+  <p class="muted small">{complete ? 'Record it all in one go and flip while it runs: the gaps get cut in the Split step.' : vinyl ? 'Record by side: Side A, flip, Side B.' : m?.side_naming === 'program' ? 'Record by program: Program 1 to 4.' : m?.side_naming === 'side_ab' ? 'Record by side: Side A, turn the tape over, Side B.' : 'Record each one in turn.'} The raw WAV is written as it records and is never changed. Each one arrives as a single track: split it in the Split step.</p>
 
   <div class="sep"></div>
   <h2>Import</h2>
   <div class="row wrap">
-    <button onclick={importFiles} disabled={cap.active} title="WAV, FLAC, AIFF, OGG or MP3. One file per side works best.">Import files<span class="key">Ctrl+I</span></button>
+    {#if ui.view && (complete || (vinyl && !ui.view.project.sources.length))}
+      <button class:primary={complete} onclick={() => importFiles(true)} disabled={cap.active} title="One file holding the whole release, with the flips and record changes already cut out. Nothing gets labeled by side: it arrives as one track for you to split.">Complete capture{#if complete}<span class="key">Ctrl+I</span>{/if}</button>
+    {/if}
+    {#if !complete}<button onclick={() => importFiles()} disabled={cap.active} title="WAV, FLAC, AIFF, OGG or MP3. One file per side works best.">Import files<span class="key">Ctrl+I</span></button>{/if}
     <button onclick={importFolder} disabled={cap.active} title="An old digitization already split into tracks: every file becomes a region, in order">Import folder<span class="key">Ctrl+Shift+I</span></button>
   </div>
 
@@ -171,7 +176,7 @@
           <input type="text" class="grow" value={s.name} title="Name used for the raw file and the timeline"
             onchange={(e) => { const v = (e.target as HTMLInputElement).value; edit('Rename side', (p) => { const x = p.sources.find((x) => x.id === s.id); if (x) x.name = v; }); }}
             onkeydown={(e) => e.stopPropagation()} />
-          <button class="ghost" title="Remove this side and its tracks from the project (the file stays on disk)" onclick={() => run(() => api.removeSource(s.id))}>Remove</button>
+          <button class="ghost" title="Remove this and its tracks from the project (the file stays on disk)" onclick={() => run(() => api.removeSource(s.id))}>Remove</button>
         </div>
         <span class="mono small muted">{time(s.frames / s.rate)}, {s.rate} Hz, {s.bits}-bit, {s.kind === 'folder' ? (s.raw ? 'raw' : 'cleaned') : s.kind}</span>
         {#if s.fx.analysis?.tone}

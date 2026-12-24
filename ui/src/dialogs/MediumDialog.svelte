@@ -119,6 +119,7 @@
         <div class="grid">
           <span class="lab">Side naming</span>
           <select value={m.side_naming} onchange={(e) => med('Side naming', (m) => (m.side_naming = (e.target as HTMLSelectElement).value as any))}>
+            <option value="complete">Complete capture, no sides</option>
             <option value="side_ab">Side A, Side B</option><option value="program">Program 1 to 4</option>
             <option value="reel">Reel 1, Reel 2</option><option value="tape">Tape</option>
           </select>

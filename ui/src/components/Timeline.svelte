@@ -412,6 +412,11 @@
             <div class="edge" class:hot={ui.step === 1} style="left:{x(tv.end_g)}px"></div>
           {/if}
         {/each}
+        {#each ui.view.events.filter((e) => e.kind === 'flip') as f (f.g)}
+          {#if f.g > ui.t0 && f.g < ui.t1}
+            <div class="flip" style="left:{x(f.g)}px"><span class="fliplab small">flip</span></div>
+          {/if}
+        {/each}
         {#each repairs.filter((r) => !r.band) as r (r.id)}
           {#if r.b > ui.t0 && r.a < ui.t1}
             <div class="repair" style="left:{x(r.a)}px;width:{Math.max(2, x(r.b) - x(r.a))}px"></div>
@@ -448,6 +453,8 @@
   .strip { position: relative; box-sizing: border-box; overflow: hidden; border-top: 1px solid var(--border); }
   .strip img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .striplab { position: absolute; top: 0; right: 4px; font-size: 10px; line-height: 14px; color: var(--muted); pointer-events: none; }
+  .flip { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--muted); }
+  .fliplab { position: absolute; bottom: 2px; left: 4px; font-size: 10px; color: var(--muted); }
   .over { position: absolute; inset: 0; pointer-events: none; }
   .side { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
   .sidelab { position: absolute; bottom: 2px; left: 4px; color: var(--muted); }

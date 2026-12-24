@@ -1,16 +1,17 @@
 // Actions shared by buttons and keyboard shortcuts.
 import { open, message } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
-import { ui, run, fail, toast, flushNow, timelineEnd, selectedTrack, trackAt, setView, fit, medium } from './store.svelte';
+import { ui, run, fail, toast, flushNow, timelineEnd, selectedTrack, trackAt, setView, fit, medium, isComplete } from './store.svelte';
 import { time } from './format';
 
-export async function importFiles() {
+/** `complete`: the file is a whole release with the flips cut out, not a side. */
+export async function importFiles(complete = false) {
   if (!ui.view?.dir) return toast('Create or open a project first.', true);
   const sel = await open({ multiple: true, filters: [{ name: 'Audio', extensions: ['wav', 'flac', 'aif', 'aiff', 'ogg', 'mp3'] }] });
   if (!sel) return;
   const paths = Array.isArray(sel) ? sel : [sel];
   try {
-    await api.importFiles(paths.map(String));
+    await api.importFiles(paths.map(String), complete);
   } catch (e) {
     fail(e);
   }
@@ -71,6 +72,7 @@ export async function newProject() {
   if (!(await settle('Save changes to this project first?'))) return;
   api.pause();
   ui.loop = false;
+  ui.found = [];
   ui.view = null;
   ui.clicks = [];
   ui.selTrack = null;
@@ -138,8 +140,9 @@ export async function stopCapture() {
       toast(`${sides[sides.length - 1]?.name || 'Side'} added: ${time(r.seconds)}${r.auto_stopped ? why : ''}.`);
       if (r.bit_perfect === true) toast(`Bit-perfect: ${r.rate / 1000} kHz, ${r.bits}-bit, every sample a clean 16-bit value.`);
       if (r.bit_perfect === false) toast('Not bit-perfect: the low bits carry data, so something between the source and the input changed the samples. Check that nothing resamples or adjusts volume.', true);
-      for (const n of r.notes) toast(n);
-      if (r.clipped && !digital) toast('This side clipped during capture. Declip is on, but a clipped capture cannot be fully fixed. Consider recording it again lower.', true);
+      if (m?.family === 'vinyl' && r.notes.length) ui.found = r.notes;
+      else for (const n of r.notes) toast(n);
+      if (r.clipped && !digital) toast('This clipped during capture. Declip is on, but a clipped capture cannot be fully fixed. Consider recording it again lower.', true);
     }
   } catch (e) {
     fail(e);
@@ -306,6 +309,7 @@ export function onJob(job: string, ok: boolean, data: any, error: string | undef
       ui.scope = 'all';
       ui.lastExport = null;
       ui.clicks = [];
+      ui.found = [];
       ui.loop = false;
       setView(view);
       fit();
@@ -323,7 +327,15 @@ export function onJob(job: string, ok: boolean, data: any, error: string | undef
       setView(data);
       fit();
       ui.step = 1;
-      toast(job === 'folder' ? 'Folder imported.' : 'Imported as one track per side. Put the track boundaries in by hand in the Split step.');
+      toast(job === 'folder' ? 'Folder imported.'
+        : isComplete() ? 'Imported as one track. Put the track boundaries in by hand in the Split step.'
+        : 'Imported as one track per side. Put the track boundaries in by hand in the Split step.');
+      ui.found = data.notes ?? [];
+      break;
+    case 'match':
+      setView(data);
+      ui.found = data.notes ?? [];
+      toast('Cleaning set to match this record.');
       break;
     case 'analyze':
       setView(data);
