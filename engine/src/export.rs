@@ -471,7 +471,7 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
             for extra in tape_report_lines(&chain, &srcmeta.fx, &an) {
                 l.push(extra);
             }
-            let floor = !srcmeta.raw || srcmeta.fx.noise.as_ref().is_some_and(|n| reaches_the_noise(an.noise_after_db, n));
+            let floor = !srcmeta.raw || srcmeta.fx.noise.as_ref().is_some_and(|n| reaches_the_noise(an.noise_after_db, src, &srcmeta.fx, &chain, n));
             l.push(format!(
                 "  {}: {:.1} -> {:.1} dBFS ({:.1} dB lower)",
                 if floor { "Noise floor" } else { "Quietest part" },
@@ -642,10 +642,18 @@ pub fn tape_report_lines(c: &crate::chain::Chain, fx: &crate::chain::SourceFx, a
 }
 
 /// Is the quietest part of a cleaned track noise? Well above what the bare
-/// groove measured, it is still music or audience, and calling it a noise
-/// floor would be wrong. Cleaned, since rumble hides the noise before that.
-pub fn reaches_the_noise(quietest_db: f32, noise: &crate::dsp::denoise::NoiseProfile) -> bool {
-    quietest_db <= noise.level_above(0.0) + 10.0
+/// groove itself plays at, cleaned the same way, it is still music or
+/// audience, and calling it a noise floor would be wrong.
+pub fn reaches_the_noise(quietest_db: f32, src: &crate::audio::SourceAudio, fx: &crate::chain::SourceFx, chain: &crate::chain::Chain, noise: &crate::dsp::denoise::NoiseProfile) -> bool {
+    let at = |s: f64| fx.to_processed(chain, s * src.rate as f64).max(0.0) as usize;
+    let (from, to) = (at(noise.from_s), at(noise.to_s));
+    if to <= from {
+        return false;
+    }
+    let x = crate::render::render_range(src, fx, chain, from as i64, to - from, false, false, false).out;
+    let n: usize = x.iter().map(|c| c.len()).sum();
+    let power = x.iter().flatten().map(|v| (*v as f64).powi(2)).sum::<f64>() / n.max(1) as f64;
+    quietest_db <= 10.0 * power.max(1e-20).log10() as f32 + 6.0
 }
 
 pub fn describe_chain(c: &crate::chain::Chain, fx: &crate::chain::SourceFx) -> String {
@@ -702,7 +710,7 @@ pub fn describe_chain(c: &crate::chain::Chain, fx: &crate::chain::SourceFx) -> S
         v.push(format!("hum {} Hz x{} {} Hz wide", c.hum.mains_hz, c.hum.harmonics, c.hum.width_hz));
     }
     if c.declick.enabled {
-        let spare = if c.declick.isolation_db > 0.0 { format!(" standing out {:.0} dB", c.declick.isolation_db) } else { String::new() };
+        let spare = if c.declick.isolation_db > 0.0 { format!(" standing out {:.0} dB{}", c.declick.isolation_db, if c.declick.treble { ", past 17 kHz" } else { "" }) } else { String::new() };
         v.push(format!("declick {:.1} dB/{:.1} ms{spare}", c.declick.threshold_db, c.declick.max_len_ms));
     }
     if c.decrackle.enabled {

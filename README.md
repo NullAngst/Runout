@@ -25,7 +25,7 @@ It ships as an AppImage, built by GitHub Actions. There is also a headless `runo
 7. Rumble filter, called High-pass for tape. For records it can also fold the deep bass to mono, where only warp and rumble differ between the channels
 8. Hum and buzz (50, 60 or 59.94 Hz and harmonics, detected automatically)
 9. Dropout repair (tape)
-10. Declick (autoregressive model: rebuilds the edge of a click, solves for its tail and subtracts it, and leaves guitars, drums and applause alone)
+10. Declick (looks for a stylus hitting dirt, as the RIAA curve plays it, against what the music and the other channel predict; subtracts the click and leaves guitars, drums and applause alone)
 11. Decrackle (same idea, tuned for dense tiny ticks)
 12. Manual repair (select a region, or paint a band on the spectrogram)
 13. Declip (off unless clipping is found)
@@ -127,7 +127,8 @@ Deck profiles live in Settings. Measure fills one in from the open project: capt
   - *Balance.* Records are cut with deep bass in the middle, so a level difference there comes from the cartridge or the preamp.
   - *Surface noise.* Learned from bare groove: a lead-in, a run-out, or a gap of 0.15 s or more anywhere. A live record cut tight has none, and then Denoise stays off, because learning from the audience takes the audience out of everything. If you know where there is some, select it and press Learn.
   - *Clicks.* Declick is set to spare the music. Decrackle only goes on for a record that crackles all the way through.
-- **Declick, Stand out by.** How far a click has to stand above what is around it, 4 dB to start with. The price: a small click right under a loud guitar is left in, where it is also hardest to hear. Lower it for more, or set it to 0 to repair every edge like older versions did. If Hear only what is removed plays music, turn it up.
+- **Declick, Stand out by.** How far a click has to stand above what is around it, 4 dB to start with. A jump in both channels at once in the middle of loud music has to stand out twice as far, since that is usually a drum. The price: a small click right under a loud guitar is left in, where it is also hardest to hear. Lower it for more, or set it to 0 to repair every edge like older versions did. If Hear only what is removed plays music, turn it up.
+- **Declick, Only what goes past 17 kHz.** Dirt hits the stylus long after the recording was made, so its click goes all the way up. A clap or a pick stops where the recording stops, often around 16 kHz. With this on, Declick leaves alone what stops short, and Stand out by can come down to 3 dB. It only works when your cartridge gets that far: Match to this record checks the clicks and turns it on if they do. LEAVE IT OFF WITH A CARTRIDGE THAT ROLLS OFF SOONER, or real clicks stay in.
 - **Flips.** Every side has a warp of its own, so where the pattern changes, the record was turned over or changed. Those spots are marked on the timeline and listed in the Split step. They split nothing. Needs about 8 turns of each side, and sides warped enough to tell apart.
 - **Mono LP** sums the channels by default, which cancels the vertical noise a mono groove cannot carry. Best channel auto is there for a record with one worn wall.
 - **78s need a wider stylus than LPs.** A 78 played with an LP stylus rides the groove bottom and sounds awful no matter what the software does. The 78 preset offers 78.26, 77.92, 78 and 80 rpm plus custom, heavier declick and decrackle, best channel mono, the band limit on, and playback EQ correction from RIAA to the record's own curve.
@@ -287,7 +288,7 @@ Nothing builds or releases on a push or a tag push. Pushes to main and pull requ
 1. Add an entry for the release at the top of `CHANGELOG.md`, since the build uses the newest entry as the release notes.
 2. Bump the version in `package.json`, `app/tauri.conf.json` and the three `Cargo.toml` files (engine, app, cli), so builds from source say it too. The workflow sets it from the tag either way.
 3. On GitHub, go to Releases and press Draft a new release.
-4. Under Choose a tag, type a new tag like `v1.4.0` and pick Create new tag on publish.
+4. Under Choose a tag, type a new tag like `v1.5.0` and pick Create new tag on publish.
 5. Give it a title and publish it. The notes can stay empty; the build fills them in.
 6. Go to Actions and click the Build AppImage workflow.
 7. Press Run workflow, pick the tag you just made under "Use workflow from", and run it.
@@ -317,7 +318,7 @@ Nothing is pinned. There is no `Cargo.lock` or `package-lock.json` in the repo, 
 - **Speed and wow correction** use the engine's own windowed-sinc interpolator rather than rubato, because preview blocks need to read the source at exact absolute positions.
 - **Playback EQ curves** are built from analog time constants as first-order sections matched at DC and a reference frequency, which tracks the analog curve closer than a plain bilinear transform near the top of the band. The 78 curves come from a cited table, named in `engine/src/dsp/tape_eq.rs`.
 - **Off-center pressing correction** is not in yet. Match to this record sees the once-per-turn pattern, but not how far the pitch swings with it.
-- **Declick does not find everything.** In loud passages it gets nearly every click that reaches -12 dBFS, about four in five at -18, and two in five at -24. In quiet passages it gets most from -36 up. Those are counts of clicks put in on purpose, at known levels.
+- **Declick does not find everything.** In loud passages it gets about six in seven clicks that reach -12 dBFS, four in five at -18 and seven in ten at -24. In quiet passages, four in five at -36 and about half at -48. Those are counts of clicks put in on purpose, at known levels, with the shape a stylus gives them, and with the check for 17 kHz on.
 
 ## Layout
 

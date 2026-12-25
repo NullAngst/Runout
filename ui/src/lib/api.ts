@@ -26,7 +26,7 @@ export interface Chain {
   rumble: { enabled: boolean; freq_hz: number; slope_db_oct: number; linear_phase: boolean; mono_below_hz?: number };
   hum: { enabled: boolean; fundamental_hz: number; harmonics: number; width_hz: number };
   dropout: { enabled: boolean; depth_db: number; max_ms: number; interp_ms: number };
-  declick: { enabled: boolean; threshold_db: number; max_len_ms: number; isolation_db?: number };
+  declick: { enabled: boolean; threshold_db: number; max_len_ms: number; isolation_db?: number; treble?: boolean };
   decrackle: { enabled: boolean; threshold_db: number; max_len_ms: number };
   declip: { enabled: boolean; level_db: number; max_len_ms: number };
   denoise: { enabled: boolean; reduction_db: number; smoothing_pct: number };

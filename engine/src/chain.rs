@@ -75,10 +75,14 @@ pub struct Declick {
     /// for music. 0 turns the check off and repairs every edge found.
     #[serde(skip_serializing_if = "off")]
     pub isolation_db: f32,
+    /// Leave alone what stops short of 17 kHz: dirt goes on where the recording
+    /// ends. Only with `isolation_db`, and only where clicks do get that far.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub treble: bool,
 }
 impl Default for Declick {
     fn default() -> Self {
-        Declick { enabled: true, threshold_db: 13.0, max_len_ms: 2.0, isolation_db: 0.0 }
+        Declick { enabled: true, threshold_db: 13.0, max_len_ms: 2.0, isolation_db: 0.0, treble: false }
     }
 }
 
@@ -447,6 +451,7 @@ impl Chain {
             && self.deemphasis == Deemphasis::default()
             && self.rumble.mono_below_hz == 0.0
             && self.declick.isolation_db == 0.0
+            && !self.declick.treble
             && !self.digital
     }
 
@@ -961,11 +966,10 @@ pub fn render(req: &RenderReq) -> RenderOut {
             })
             .collect()
     });
-    let per_ch: Vec<(Vec<ClickHit>, Vec<StageEvent>)> = buf
+    let mut per_ch: Vec<(Vec<ClickHit>, Vec<StageEvent>)> = buf
         .par_iter_mut()
         .enumerate()
         .map(|(ci, c)| {
-            let mut hits = Vec::new();
             let mut events = Vec::new();
             // 9. dropout repair
             if dr.enabled {
@@ -979,22 +983,31 @@ pub fn render(req: &RenderReq) -> RenderOut {
                     events.push(StageEvent { pos: a + e.pos as i64, len: e.len as u32, kind, depth_db: e.depth_db });
                 }
             }
-            if dc.enabled {
-                let p = declick::ClickParams {
-                    threshold_db: dc.threshold_db.clamp(3.0, 40.0),
-                    max_len: ms(rate, dc.max_len_ms.clamp(0.1, 10.0)),
-                    order,
-                    passes: 2,
-                };
-                let found = if dc.isolation_db > 0.0 {
-                    ticks::process(c, a, &ticks::TickParams { threshold_db: p.threshold_db, max_len: p.max_len, order, isolation_db: dc.isolation_db.min(24.0), rate })
-                } else {
-                    declick::process(c, a, &p)
-                };
-                for k in found {
-                    hits.push(ClickHit { pos: a + k.pos as i64, len: k.len as u32, size: k.size, crackle: false });
-                }
-            }
+            (Vec::new(), events)
+        })
+        .collect();
+
+    // declick: the kind that spares the music looks at both channels at once
+    if dc.enabled {
+        let p = declick::ClickParams {
+            threshold_db: dc.threshold_db.clamp(3.0, 40.0),
+            max_len: ms(rate, dc.max_len_ms.clamp(0.1, 10.0)),
+            order,
+            passes: 2,
+        };
+        let found: Vec<Vec<declick::Click>> = if dc.isolation_db > 0.0 {
+            ticks::process(&mut buf, a, &ticks::TickParams { threshold_db: p.threshold_db, max_len: p.max_len, order, isolation_db: dc.isolation_db.min(24.0), treble: dc.treble, rate })
+        } else {
+            buf.par_iter_mut().map(|c| declick::process(c, a, &p)).collect()
+        };
+        for ((hits, _), found) in per_ch.iter_mut().zip(found) {
+            hits.extend(found.iter().map(|k| ClickHit { pos: a + k.pos as i64, len: k.len as u32, size: k.size, crackle: false }));
+        }
+    }
+
+    buf.par_iter_mut()
+        .zip(per_ch.par_iter_mut())
+        .for_each(|(c, (hits, _))| {
             if dk.enabled {
                 let p = declick::ClickParams {
                     threshold_db: dk.threshold_db.clamp(3.0, 40.0),
@@ -1020,9 +1033,7 @@ pub fn render(req: &RenderReq) -> RenderOut {
                     denoise::denoise(c, a, rate, p, &prm);
                 }
             }
-            (hits, events)
-        })
-        .collect();
+        });
 
     // 15. band limit
     if ch.band_limit.enabled {

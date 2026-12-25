@@ -241,10 +241,10 @@ pub fn click_density(src: &SourceAudio) -> f32 {
     let rate = src.rate as usize;
     let len = (rate * 20).min(src.frames);
     let s = src.frames.saturating_sub(len) / 2;
-    let mut x = src.read_channel(0, s as i64, (s + len) as i64);
+    let mut x = src.read(s as i64, (s + len) as i64);
     let order = (rate / 2000).clamp(16, 48);
-    let clicks = ticks::process(&mut x, s as i64, &ticks::TickParams { threshold_db: 11.0, max_len: rate / 500, order, isolation_db: 4.0, rate: src.rate });
-    clicks.len() as f32 / (len as f32 / rate as f32)
+    let clicks = ticks::process(&mut x, s as i64, &ticks::TickParams { threshold_db: 11.0, max_len: rate / 500, order, isolation_db: 4.0, treble: false, rate: src.rate });
+    clicks[0].len() as f32 / (len as f32 / rate as f32)
 }
 
 /// Sub-sonic energy relative to the low bass, dB. High values mean rumble.
@@ -280,7 +280,7 @@ pub fn auto_source(src: &SourceAudio, fx: &mut SourceFx, chain: &mut Chain) {
 }
 
 pub fn auto_declick(src: &SourceAudio, chain: &mut Chain) {
-    tune::set_declick(chain, tune::is_crackly(src));
+    tune::set_declick(chain, tune::is_crackly(src), tune::clicks_have_treble(src));
 }
 
 pub fn auto_decrackle(src: &SourceAudio, chain: &mut Chain) {

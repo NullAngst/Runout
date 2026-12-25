@@ -148,9 +148,10 @@ fn the_report_does_not_call_music_a_noise_floor() {
     let n = auto::learn_noise(&studio).unwrap();
     let mut chain = Chain::default();
     tune::apply(&mut chain, &mut None, &tune::measure(&studio));
-    let quietest = |from: usize, to: usize| loudness::noise_floor_db(&render::render_range(&studio, &SourceFx::default(), &chain, (from * RATE as usize) as i64, (to - from) * RATE as usize, false, false, false).out, RATE);
-    assert!(export::reaches_the_noise(quietest(0, 3), &n), "the lead-in is noise");
-    assert!(!export::reaches_the_noise(quietest(10, 80), &n), "the music is not");
+    let fx = SourceFx::default();
+    let quietest = |from: usize, to: usize| loudness::noise_floor_db(&render::render_range(&studio, &fx, &chain, (from * RATE as usize) as i64, (to - from) * RATE as usize, false, false, false).out, RATE);
+    assert!(export::reaches_the_noise(quietest(0, 3), &studio, &fx, &chain, &n), "the lead-in is noise");
+    assert!(!export::reaches_the_noise(quietest(10, 80), &studio, &fx, &chain, &n), "the music is not");
 }
 
 #[test]
@@ -168,6 +169,7 @@ fn matching_sets_the_stages_and_says_why() {
     let notes = tune::match_project(&mut p, id, &tune::measure(&a)).join("\n");
     let c = &p.chain;
     assert!(c.declick.isolation_db > 0.0 && !c.decrackle.enabled, "{notes}");
+    assert!(!c.declick.treble, "no clicks on it to tell the treble by");
     assert!(!c.denoise.enabled, "nothing to learn the noise from: {notes}");
     assert_eq!(c.channel.balance_db, 1.1);
     assert_eq!(c.rumble.mono_below_hz, 80.0);
@@ -221,7 +223,7 @@ fn mono_bass_takes_the_warp_and_leaves_the_music() {
 #[test]
 fn old_chains_are_saved_as_they_were() {
     let txt = serde_json::to_string(&Chain::default()).unwrap();
-    assert!(!txt.contains("isolation_db") && !txt.contains("mono_below_hz"));
+    assert!(!txt.contains("isolation_db") && !txt.contains("treble") && !txt.contains("mono_below_hz"));
     let mut c = Chain::default();
     c.declick.isolation_db = 4.0;
     assert!(!c.new_stages_default());
