@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026.12.24 - v1.5.0 - Declick for quiet passages
+
+* Declick finds softer clicks. It looks for what a stylus does when it hits dirt, a jump of some 60 microseconds, played through the RIAA curve of the phono preamp. That shape stands out where a single sample does not, so small ticks in quiet songs go now
+* Declick uses both channels. Dirt sits in one wall of the groove, so the other channel says what the music was. That finds clicks one channel alone hides, and rebuilds them closer to what was there
+* Big pops go. When the stylus got thrown, the repair gave up and left the pop in, and those are the loudest clicks on a record
+* Declick takes less of the music. The tail of a click is worked out from the hit now instead of guessed, so it no longer takes some bass along. A drum or a clap that hits both channels at once has a lot more to prove before it counts as a click
+* Declick does the same at every sample rate. At 96 and 192 kHz it is faster too
+* The report no longer calls music a noise floor when the bare groove in the file has a lot of rumble. It compares with what the groove itself plays at, cleaned the same way
+* These changes are for Declick with Stand out by above 0, which is what new vinyl projects get. A project from 1.4.0 comes out a little different when you export it again. With Stand out by at 0, nothing changed
+
 ## 2026.12.24 - v1.4.0 - Cleaning that leaves the music alone, and complete captures
 
 * Declick tells a click from a guitar. A click stands alone and the sound around it is ordinary once it is gone; a guitar, a drum or applause throws up one sharp edge after another. The old way repaired those too, dozens a second on loud records, and dulled them. The new setting is Stand out by, on the Declick card. Projects and presets from before keep the old way until you turn it up from 0

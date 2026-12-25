@@ -3,26 +3,28 @@
 //! `declick` flags every edge the music's own model cannot explain. On a calm
 //! recording that is the dirt in the groove. On distorted guitars, drums and
 //! applause it is also most of the attack, and rebuilding those dulls them.
-//! A click has two marks music does not:
+//! This one knows more about dirt:
 //!
+//! - What it looks like. A stylus hitting dirt jumps for some 60 microseconds.
+//!   The phono preamp then plays that hit through the RIAA curve, which is what
+//!   gives a click its tail. So the hit is looked for, not the click, and that
+//!   finds clicks far below where a single sample stands out. It also makes the
+//!   tail something to work out from the hit instead of something to guess.
+//! - Where it is. Dirt sits on one wall of the groove, so it is mostly in one
+//!   channel, and what the other channel plays says what the music was.
 //! - It stands alone. A string or a drum throws up one sharp edge after
-//!   another, all about as tall. A click is one edge with nothing like it
-//!   within 30 ms.
-//! - It heals. Rebuild the few samples it hit and what is around them is
-//!   ordinary again. Rebuild a slice out of a drum hit and the rest of the hit
-//!   is still there.
-//!
-//! The rebuilt stretch is also grown to cover the tail a click leaves after its
-//! edge (the stylus settling), which is a soft thud when it stays behind.
+//!   another, all about as tall. A click has nothing like it within 30 ms.
+//! - It heals. Take it out and what is around it is ordinary again. Take a
+//!   slice out of a drum hit and the rest of the hit is still there.
 
 use super::declick::{clean_fit, Click};
 use super::lpc;
 
 #[derive(Clone, Copy, Debug)]
 pub struct TickParams {
-    /// How far above the residual noise level an edge must be, in dB.
+    /// How far above the noise level a click must be, in dB.
     pub threshold_db: f32,
-    /// Longest click, in samples, its tail included.
+    /// Longest hit, in samples, the tail the preamp gives it not included.
     pub max_len: usize,
     /// AR model order.
     pub order: usize,
@@ -31,12 +33,174 @@ pub struct TickParams {
     pub rate: u32,
 }
 
+/// Samples the music is modelled over at a time, and how many more either side
+/// go into the model.
 const FRAME: usize = 4096;
 const CONTEXT: usize = 512;
+/// The other channel predicts this one from this many samples either side, so
+/// a cartridge that hears one channel a hair later does not matter.
+const LAGS: usize = 2;
+/// Places tried for the peak: a sample early, right there, and a sample late.
+const SHIFTS: usize = 3;
+/// Times to look again: once a big click is gone, the one next to it shows.
+const PASSES: usize = 3;
+/// How tall the neighbours get over the noise level where nothing but noise is
+/// going on, and in busy music.
+const CALM: f32 = 4.3;
+const BUSY: f32 = 5.2;
+/// How tall plain noise gets within a few milliseconds.
+const NOISE_PEAKS: f32 = 3.6;
+/// Time constants of the RIAA playback curve, in seconds.
+const RIAA: [f64; 3] = [3180e-6, 318e-6, 75e-6];
+/// Hits looked for, as (when, how wide, how tall) bumps in seconds from the
+/// peak: a bare one, ones where the stylus swings back after, before or on both
+/// sides, and a wide one.
+const HITS: [&[(f64, f64, f64)]; 5] = [
+    &[(0.0, 18e-6, 1.0)],
+    &[(0.0, 18e-6, 1.0), (45e-6, 18e-6, -0.5)],
+    &[(-45e-6, 18e-6, -0.5), (0.0, 18e-6, 1.0)],
+    &[(-50e-6, 20e-6, -0.4), (0.0, 20e-6, 1.0), (60e-6, 22e-6, -0.45)],
+    &[(0.0, 45e-6, 1.0)],
+];
+/// The part of a hit before its peak, in seconds.
+const RISE: f64 = 100e-6;
+/// What a hit is expected to be: how tall it may get over which stretch, in
+/// seconds from a peak of 1.
+struct Kind {
+    /// Samples that go up and down as they like.
+    spike: &'static [(f64, f64, f64)],
+    /// Samples that move together, like the slope of a third of a millisecond
+    /// that leads up to most hits. Small, but it decides how loud the tail is.
+    slope: &'static [(f64, f64, f64)],
+}
+/// The usual one, a wide one, a stylus thrown and landing again, and a scrape.
+const KINDS: [Kind; 4] = [
+    Kind { spike: &[(-100e-6, -30e-6, 0.3), (-30e-6, 30e-6, 0.8), (30e-6, 100e-6, 0.3)], slope: &[(-330e-6, -20e-6, 0.08), (60e-6, 200e-6, 0.03)] },
+    Kind { spike: &[(-150e-6, 170e-6, 0.5)], slope: &[(-400e-6, 300e-6, 0.12)] },
+    Kind { spike: &[(-600e-6, 500e-6, 0.5)], slope: &[(-700e-6, 600e-6, 0.15)] },
+    Kind { spike: &[(-250e-6, 1250e-6, 0.35)], slope: &[(-350e-6, 1300e-6, 0.1)] },
+];
+/// How far samples of a slope move together, in seconds.
+const TOGETHER: f64 = 120e-6;
+/// How far off zero all samples of a hit may add up, for a peak of 1. The
+/// stylus lands where it took off, so its ups and downs all but cancel. Without
+/// this, a slow swing of the music goes into the tail and out with the click.
+const LANDS: f64 = 1.0;
 
-/// `abs0` is the absolute sample index of x[0]: frames sit on a fixed grid, so
-/// a block render decides the same as a full one.
-pub fn process(x: &mut [f32], abs0: i64, prm: &TickParams) -> Vec<Click> {
+/// What the music is like in one frame, and what a click would look like in it.
+struct Frame {
+    /// Prediction-error filter.
+    c: Vec<f64>,
+    /// What a one-sample hit looks like in the prediction error: the filter
+    /// after the RIAA curve.
+    hit: Vec<f64>,
+    /// This channel's prediction error, told from the other's.
+    from_other: [f64; 2 * LAGS + 1],
+    /// Energy of each of the HITS in the prediction error, as a square root.
+    norms: Vec<f64>,
+    /// Noise level of the prediction error: on its own, and with the other
+    /// channel's part taken out.
+    sigma: [f32; 2],
+    /// The same for the other channel, through this one's filter.
+    sigma_other: f32,
+}
+
+/// Which prediction error a click was found in.
+const ALONE: usize = 0;
+const AGAINST: usize = 1;
+
+/// Repairs every channel in place. `abs0` is the absolute sample index of the
+/// first sample: frames sit on a fixed grid, so a block render decides the same
+/// as a full one.
+///
+/// Above 48 kHz the search runs on a copy at 48 kHz or a little under, and only
+/// the clicks go back up. No cartridge puts much of a click above that, and it
+/// makes a record come out the same at every sample rate.
+pub fn process(ch: &mut [Vec<f32>], abs0: i64, prm: &TickParams) -> Vec<Vec<Click>> {
+    let step = ((prm.rate as f64 / 48000.0).round() as usize).max(1);
+    if step == 1 {
+        return at_rate(ch, abs0, prm);
+    }
+    let first = (-abs0).rem_euclid(step as i64) as usize;
+    let filter = Between::new(step);
+    let low: Vec<Vec<f32>> = ch.iter().map(|x| filter.down(x, first)).collect();
+    let mut clean = low.clone();
+    let p = TickParams { rate: prm.rate / step as u32, max_len: (prm.max_len / step).max(1), order: (prm.order / step).max(24), ..*prm };
+    let found = at_rate(&mut clean, (abs0 + first as i64) / step as i64, &p);
+    for ((x, low), clean) in ch.iter_mut().zip(&low).zip(&clean) {
+        filter.take_out(x, first, low, clean);
+    }
+    found.into_iter().map(|v| v.into_iter().map(|c| Click { pos: c.pos * step + first, len: c.len * step, size: c.size }).collect()).collect()
+}
+
+/// Goes between a high sample rate and a `step` times lower one.
+struct Between {
+    step: usize,
+    /// One half of a symmetric low-pass, the middle first.
+    half: Vec<f32>,
+}
+
+impl Between {
+    fn new(step: usize) -> Between {
+        const REACH: usize = 32;
+        let n = REACH * step;
+        let half = (0..n)
+            .map(|i| {
+                let t = i as f64 / step as f64;
+                let sinc = if i == 0 { 0.95 } else { (std::f64::consts::PI * 0.95 * t).sin() / (std::f64::consts::PI * t) };
+                (sinc * (0.5 + 0.5 * (std::f64::consts::PI * i as f64 / n as f64).cos())) as f32
+            })
+            .collect();
+        Between { step, half }
+    }
+
+    fn down(&self, x: &[f32], first: usize) -> Vec<f32> {
+        (first..x.len())
+            .step_by(self.step)
+            .map(|i| {
+                let at = |j: Option<usize>| j.and_then(|j| x.get(j)).copied().unwrap_or(0.0);
+                let sides: f32 = self.half.iter().enumerate().skip(1).map(|(k, h)| h * (at(i.checked_sub(k)) + at(i.checked_add(k)))).sum();
+                (self.half[0] * x[i] + sides) / self.step as f32
+            })
+            .collect()
+    }
+
+    /// Takes what went from `low` to `clean` out of x.
+    fn take_out(&self, x: &mut [f32], first: usize, low: &[f32], clean: &[f32]) {
+        for (j, (a, b)) in low.iter().zip(clean).enumerate() {
+            let d = a - b;
+            if d == 0.0 {
+                continue;
+            }
+            let mid = first + j * self.step;
+            let from = (mid + 1).saturating_sub(self.half.len());
+            let to = (mid + self.half.len()).min(x.len());
+            for (i, v) in x[from..to].iter_mut().enumerate() {
+                *v -= d * self.half[(from + i).abs_diff(mid)];
+            }
+        }
+    }
+}
+
+fn at_rate(ch: &mut [Vec<f32>], abs0: i64, prm: &TickParams) -> Vec<Vec<Click>> {
+    let pair = ch.len() == 2 && ch[0].len() == ch[1].len();
+    if pair && ch[0] == ch[1] {
+        // a mono file with two channels: it has to stay one
+        let found = one_channel(&mut ch[0], None, abs0, prm);
+        ch[1] = ch[0].clone();
+        return vec![found.clone(), found];
+    }
+    (0..ch.len())
+        .map(|i| {
+            let mut x = std::mem::take(&mut ch[i]);
+            let found = one_channel(&mut x, if pair { Some(&ch[1 - i]) } else { None }, abs0, prm);
+            ch[i] = x;
+            found
+        })
+        .collect()
+}
+
+fn one_channel(x: &mut [f32], other: Option<&Vec<f32>>, abs0: i64, prm: &TickParams) -> Vec<Click> {
     let n = x.len();
     let p = prm.order;
     if n < FRAME / 2 + 2 * p {
@@ -44,77 +208,328 @@ pub fn process(x: &mut [f32], abs0: i64, prm: &TickParams) -> Vec<Click> {
     }
     let k = 10f32.powf(prm.threshold_db / 20.0);
     let need = 10f32.powf(prm.isolation_db / 20.0);
+    let hits = Hits::new(prm.rate);
     let off = abs0.rem_euclid(FRAME as i64) as usize;
-    let mut models: Vec<Option<Vec<f64>>> = Vec::new();
-    // forward prediction error, and the hits: the error from both sides, over
-    // the frame's own noise level
-    let mut resid = vec![0.0f32; n];
-    let mut hit = vec![false; n];
+    let frame_of = |i: usize| (i + off) / FRAME;
+    let mut frames: Vec<Option<Frame>> = Vec::new();
+    // how much each sample looks like a hit, in both errors
+    let mut look = [vec![0.0f32; n], vec![0.0f32; n]];
     for f in 0..(n + off).div_ceil(FRAME) {
         let f0 = (f * FRAME).saturating_sub(off);
         let f1 = ((f + 1) * FRAME).saturating_sub(off).min(n);
-        let model = if f1 > f0 { clean_fit(&x[f0.saturating_sub(CONTEXT)..(f1 + CONTEXT).min(n)], p, k as f64) } else { None };
-        if let Some(c) = &model {
-            let (lo, hi) = (f0.max(p), f1.min(n - p));
-            if hi > lo {
-                let e: Vec<f64> = (lo..hi).map(|i| lpc::fwd_err(x, c, i)).collect();
-                let sigma = (1.4826 * lpc::median_abs(&e)) as f32;
-                for (i, e) in (lo..hi).zip(&e) {
-                    let e = e.abs() as f32;
-                    resid[i] = e;
-                    hit[i] = sigma > 1e-7 && e > k * sigma && lpc::bwd_err(x, c, i).abs() as f32 > k * sigma;
-                }
-            }
+        let frame = if f1 > f0 { frame(x, other, f0, f1, k, p, &hits) } else { None };
+        if let Some(fr) = &frame {
+            fill(x, other, fr, &hits, f0, f1, &mut look);
         }
-        models.push(model);
+        frames.push(frame);
     }
 
     let mut out: Vec<Click> = Vec::new();
-    let mut i = p;
-    while i + p < n {
-        if !hit[i] {
+    let side = prm.rate as usize / 2000;
+    for _ in 0..PASSES {
+        let before = out.len();
+        let mut i = p + LAGS;
+        while i < n {
+            let Some(fr) = &frames[frame_of(i)] else {
+                i += 1;
+                continue;
+            };
+            // the other channel knows more, so it is asked first
+            for view in if other.is_some() { [AGAINST, ALONE].as_slice() } else { &[ALONE] } {
+                let l = &look[*view];
+                if l[i] <= k * fr.sigma[*view] || l[i.saturating_sub(side)..(i + side).min(n)].iter().any(|o| *o > l[i]) {
+                    continue;
+                }
+                let around = neighbours(l, i, prm.rate);
+                if l[i] < need * around {
+                    continue;
+                }
+                let Some(c) = heal(x, other, fr, &hits, *view, i, l[i] / need, around, prm) else { continue };
+                // the click is not evidence against its neighbours any more
+                let (mut a, b) = (c.pos.saturating_sub(p + 2 * side), (c.pos + c.len + p + LAGS).min(n));
+                while a < b {
+                    let e = ((frame_of(a) + 1) * FRAME - off).min(b);
+                    if let Some(fr) = &frames[frame_of(a)] {
+                        fill(x, other, fr, &hits, a, e, &mut look);
+                    }
+                    a = e;
+                }
+                out.push(c);
+                break;
+            }
             i += 1;
-            continue;
         }
-        let s = i;
-        let mut e = i + 1;
-        let mut j = e;
-        while j + p < n && j <= e + p / 3 {
-            if hit[j] {
-                e = j + 1;
-            }
-            j += 1;
-        }
-        i = e;
-        if e - s + 2 > prm.max_len || out.last().is_some_and(|c| s <= c.pos + c.len) {
-            continue;
-        }
-        let peak = resid[s..e].iter().fold(0.0f32, |m, v| m.max(*v));
-        let around = neighbours(&resid, s, e, prm.rate);
-        if peak < need * proof(e - s, prm.rate) * around {
-            continue;
-        }
-        let Some(c) = models[((s + off) / FRAME).min(models.len() - 1)].as_ref() else { continue };
-        if let Some(k) = heal(x, c, s, e, peak / need, around, prm) {
-            // what the model made of the click is not evidence any more
-            for (r, i) in resid[k.pos..(k.pos + k.len + p).min(n - p)].iter_mut().zip(k.pos..) {
-                *r = lpc::fwd_err(x, c, i).abs() as f32;
-            }
-            i = i.max(k.pos + k.len);
-            out.push(k);
+        if out.len() == before {
+            break;
         }
     }
+    out.sort_by_key(|c| c.pos);
     out
 }
 
-/// How tall the neighbours of [s, e) are, 30 ms either side. The third tallest
+/// The hits looked for at this sample rate, and the RIAA curve.
+struct Hits {
+    /// How far into each shape the peak is, in samples.
+    rise: usize,
+    shapes: Vec<Vec<f64>>,
+    /// What the preamp makes of a one-sample hit.
+    riaa: Vec<f64>,
+    /// KINDS in samples.
+    kinds: Vec<Expected>,
+    /// How far past its peak the longest of them goes.
+    reach: usize,
+}
+
+/// One of the KINDS at a sample rate.
+struct Expected {
+    /// Samples before the peak.
+    before: usize,
+    n: usize,
+    /// The inverse of how its samples vary together, for a peak of 1, and the
+    /// logarithm of its determinant.
+    stiff: Vec<f64>,
+    log_det: f64,
+}
+
+impl Expected {
+    fn new(k: &Kind, fs: f64) -> Expected {
+        let at = |t: f64| (t * fs).round() as i64;
+        let ends = || k.spike.iter().chain(k.slope);
+        let from = ends().map(|b| at(b.0)).min().unwrap_or(0);
+        let n = (ends().map(|b| at(b.1)).max().unwrap_or(0) - from).max(1) as usize;
+        let tall = |v: &[(f64, f64, f64)], i: usize| v.iter().find(|b| (at(b.0)..at(b.1)).contains(&(i as i64 + from))).map(|b| b.2).unwrap_or(0.0);
+        let mut m = vec![0.0f64; n * n];
+        for a in 0..n {
+            for b in 0..n {
+                m[a * n + b] = tall(k.slope, a) * tall(k.slope, b) * (-0.5 * ((a as f64 - b as f64) / fs / TOGETHER).powi(2)).exp();
+            }
+            m[a * n + a] += tall(k.spike, a).powi(2) + 1e-3;
+        }
+        let l = lower(&m, n).unwrap_or_else(|| (0..n * n).map(|i| if i % (n + 1) == 0 { 1.0 } else { 0.0 }).collect());
+        let mut stiff = vec![0.0f64; n * n];
+        for c in 0..n {
+            let mut y = vec![0.0f64; n];
+            y[c] = 1.0;
+            forward(&l, n, &mut y);
+            backward(&l, n, &mut y);
+            for (r, v) in y.iter().enumerate() {
+                stiff[r * n + c] = *v;
+            }
+        }
+        let free: f64 = m.iter().sum();
+        for v in stiff.iter_mut() {
+            *v += 1.0 / (LANDS * LANDS);
+        }
+        Expected { before: (-from).max(0) as usize, n, stiff, log_det: (1.0 + free / (LANDS * LANDS)).ln() - 2.0 * (0..n).map(|i| l[i * n + i].ln()).sum::<f64>() }
+    }
+}
+
+/// Cholesky: the lower triangle whose square is `m`.
+fn lower(m: &[f64], n: usize) -> Option<Vec<f64>> {
+    let mut l = vec![0.0f64; n * n];
+    for a in 0..n {
+        for b in 0..=a {
+            let v = m[a * n + b] - l[a * n..a * n + b].iter().zip(&l[b * n..b * n + b]).map(|(x, y)| x * y).sum::<f64>();
+            if a == b {
+                if v <= 0.0 {
+                    return None;
+                }
+                l[a * n + a] = v.sqrt();
+            } else {
+                l[a * n + b] = v / l[b * n + b];
+            }
+        }
+    }
+    Some(l)
+}
+
+fn forward(l: &[f64], n: usize, y: &mut [f64]) {
+    for a in 0..n {
+        let v = y[a] - l[a * n..a * n + a].iter().zip(&y[..a]).map(|(x, y)| x * y).sum::<f64>();
+        y[a] = v / l[a * n + a];
+    }
+}
+
+fn backward(l: &[f64], n: usize, y: &mut [f64]) {
+    for a in (0..n).rev() {
+        let v = y[a] - (a + 1..n).map(|k| l[k * n + a] * y[k]).sum::<f64>();
+        y[a] = v / l[a * n + a];
+    }
+}
+
+impl Hits {
+    fn new(rate: u32) -> Hits {
+        let fs = rate as f64;
+        let rise = (RISE * fs).ceil() as usize;
+        let shapes = HITS.iter().map(|h| (0..=3 * rise).map(|i| h.iter().map(|(at, wide, tall)| tall * (-0.5 * ((i as f64 - rise as f64) / fs - at).powi(2) / (wide * wide)).exp()).sum()).collect()).collect();
+        let [a, z, b] = RIAA.map(|t| (-1.0 / (t * fs)).exp());
+        let (mut y1, mut y2) = (0.0, 0.0);
+        // 25 ms, by when the slow part of the curve is gone
+        let riaa = (0..rate as usize / 40)
+            .map(|i| {
+                let v = if i == 0 { 1.0 } else if i == 1 { -z } else { 0.0 };
+                let y = v + (a + b) * y1 - a * b * y2;
+                (y1, y2) = (y, y1);
+                y
+            })
+            .collect();
+        let kinds: Vec<Expected> = KINDS.iter().map(|k| Expected::new(k, fs)).collect();
+        let reach = kinds.iter().map(|k| k.n - k.before.min(k.n)).max().unwrap_or(0) + SHIFTS;
+        Hits { rise, shapes, riaa, kinds, reach }
+    }
+
+    /// Samples of prediction error it takes to judge one position.
+    fn taps(&self, fr: &Frame) -> usize {
+        fr.hit.len() + self.shapes[0].len()
+    }
+}
+
+fn frame(x: &[f32], other: Option<&Vec<f32>>, f0: usize, f1: usize, k: f32, p: usize, hits: &Hits) -> Option<Frame> {
+    let n = x.len();
+    let c = clean_fit(&x[f0.saturating_sub(CONTEXT)..(f1 + CONTEXT).min(n)], p, k as f64)?;
+    let (lo, hi) = (f0.max(p + LAGS), f1.min(n - LAGS));
+    if hi <= lo + 64 {
+        return None;
+    }
+    let e: Vec<f64> = (lo..hi).map(|i| lpc::fwd_err(x, &c, i)).collect();
+    let sigma = 1.4826 * lpc::median_abs(&e);
+    if sigma <= 1e-7 {
+        return None;
+    }
+    // the curve's fast part. The slow one is far below the music down there
+    let long = p + 1 + (6.0 * RIAA[2] * hits.riaa.len() as f64 * 40.0).ceil() as usize;
+    let mut hit = vec![0.0f64; long];
+    for (i, h) in hit.iter_mut().enumerate() {
+        *h = c.iter().enumerate().take(i + 1).map(|(k, c)| c * hits.riaa[i - k]).sum();
+    }
+    let norms = hits
+        .shapes
+        .iter()
+        .map(|g| {
+            let mut h = vec![0.0f64; hit.len() + g.len() - 1];
+            for (i, a) in g.iter().enumerate() {
+                for (j, b) in hit.iter().enumerate() {
+                    h[i + j] += a * b;
+                }
+            }
+            h.iter().map(|v| v * v).sum::<f64>().sqrt()
+        })
+        .collect();
+    let mut fr = Frame { c, hit, norms, from_other: [0.0; 2 * LAGS + 1], sigma: [sigma as f32; 2], sigma_other: 0.0 };
+    if let Some(o) = other {
+        let eo: Vec<f64> = (lo - LAGS..hi + LAGS).map(|i| lpc::fwd_err(o, &fr.c, i)).collect();
+        let so = 1.4826 * lpc::median_abs(&eo);
+        if so > 1e-7 {
+            fr.sigma_other = so as f32;
+            if let Some(b) = predict(&e, &eo, 3.0 * sigma, 3.0 * so) {
+                let d: Vec<f64> = e.iter().enumerate().map(|(i, v)| v - b.iter().zip(&eo[i..]).map(|(b, o)| b * o).sum::<f64>()).collect();
+                fr.from_other = b;
+                fr.sigma[AGAINST] = ((1.4826 * lpc::median_abs(&d)) as f32).max(1e-7);
+            }
+        }
+    }
+    Some(fr)
+}
+
+/// Least-squares filter that tells `e` from `eo` (which starts LAGS earlier).
+/// Samples past the limits are clicks or attacks and do not count.
+fn predict(e: &[f64], eo: &[f64], top: f64, top_o: f64) -> Option<[f64; 2 * LAGS + 1]> {
+    const M: usize = 2 * LAGS + 1;
+    let mut a = [[0.0f64; M]; M];
+    let mut b = [0.0f64; M];
+    for (i, v) in e.iter().enumerate() {
+        let w = &eo[i..i + M];
+        if v.abs() > top || w[LAGS].abs() > top_o {
+            continue;
+        }
+        for r in 0..M {
+            b[r] += w[r] * v;
+            for c in 0..M {
+                a[r][c] += w[r] * w[c];
+            }
+        }
+    }
+    for (r, row) in a.iter_mut().enumerate() {
+        row[r] = row[r] * 1.001 + 1e-15;
+    }
+    for r in 0..M {
+        let d = a[r][r];
+        if d <= 0.0 {
+            return None;
+        }
+        for q in r + 1..M {
+            let f = a[q][r] / d;
+            let pivot = a[r];
+            for (v, s) in a[q].iter_mut().zip(pivot) {
+                *v -= f * s;
+            }
+            b[q] -= f * b[r];
+        }
+    }
+    for r in (0..M).rev() {
+        for q in r + 1..M {
+            b[r] -= a[r][q] * b[q];
+        }
+        b[r] /= a[r][r];
+    }
+    Some(b)
+}
+
+/// Prediction error over [a, b), alone and with the other channel's part taken
+/// out. Zero where there are no samples to tell it from.
+fn errors(x: &[f32], other: Option<&Vec<f32>>, fr: &Frame, a: usize, b: usize) -> [Vec<f32>; 2] {
+    let (n, p) = (x.len(), fr.c.len() - 1);
+    let own: Vec<f32> = (a..b).map(|i| if i >= p && i < n { lpc::fwd_err(x, &fr.c, i) as f32 } else { 0.0 }).collect();
+    let mut against = own.clone();
+    if let Some(o) = other {
+        let eo: Vec<f64> = (a..b + 2 * LAGS).map(|i| if i >= p + LAGS && i < n + LAGS { lpc::fwd_err(o, &fr.c, i - LAGS) } else { 0.0 }).collect();
+        for (i, v) in against.iter_mut().enumerate() {
+            *v -= fr.from_other.iter().zip(&eo[i..]).map(|(b, o)| b * o).sum::<f64>() as f32;
+        }
+    }
+    [own, against]
+}
+
+/// The prediction error matched against a one-sample hit at every position.
+fn matched(e: &[f32], fr: &Frame) -> Vec<f32> {
+    let h: Vec<f32> = fr.hit.iter().map(|v| *v as f32).collect();
+    e.windows(h.len()).map(|w| w.iter().zip(&h).map(|(a, b)| a * b).sum()).collect()
+}
+
+/// How much `m[i..]` looks like a hit, whichever kind fits best: how far above
+/// the noise, and the height of the hit.
+fn likeness(m: &[f32], fr: &Frame, hits: &Hits) -> (f32, f32) {
+    let mut best = (0.0f32, 0.0f32);
+    for (g, norm) in hits.shapes.iter().zip(&fr.norms) {
+        let v = g.iter().zip(m).map(|(g, m)| *g as f32 * m).sum::<f32>().abs() / *norm as f32;
+        if v > best.0 {
+            best = (v, v / *norm as f32);
+        }
+    }
+    best
+}
+
+/// Fills `look` for peaks in [a, b).
+fn fill(x: &[f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, a: usize, b: usize, look: &mut [Vec<f32>; 2]) {
+    let rise = hits.rise;
+    let from = a.saturating_sub(rise);
+    let e = errors(x, other, fr, from, b + hits.taps(fr));
+    for (v, e) in look.iter_mut().zip(&e) {
+        let m = matched(e, fr);
+        for i in a.max(rise)..b {
+            v[i] = likeness(&m[i - rise - from..], fr, hits).0;
+        }
+    }
+}
+
+/// How tall the neighbours of i are, 30 ms either side. The third tallest
 /// counts, since clicks do come in pairs.
-fn neighbours(resid: &[f32], s: usize, e: usize, rate: u32) -> f32 {
+fn neighbours(look: &[f32], i: usize, rate: u32) -> f32 {
     const PEERS: usize = 3;
     let (slot, gap, reach) = (rate as usize / 2000, rate as usize * 3 / 2000, rate as usize * 3 / 100);
     let mut top = [0.0f32; PEERS];
-    for (a, b) in [(s.saturating_sub(reach), s.saturating_sub(gap)), ((e + gap).min(resid.len()), (e + reach).min(resid.len()))] {
-        for v in resid[a..b].chunks(slot.max(1)) {
+    for (a, b) in [(i.saturating_sub(reach), i.saturating_sub(gap)), ((i + gap).min(look.len()), (i + reach).min(look.len()))] {
+        for v in look[a..b].chunks(slot.max(1)) {
             let m = v.iter().fold(0.0f32, |m, v| m.max(*v));
             if let Some(i) = top.iter().position(|t| m > *t) {
                 top[i..].rotate_right(1);
@@ -132,145 +547,111 @@ fn proof(len: usize, rate: u32) -> f32 {
     (len as f32 * 6000.0 / rate as f32).max(1.0)
 }
 
-/// Decay times tried for the tail, in seconds. A cartridge settles within these.
-const TAILS: [f64; 7] = [40e-6, 65e-6, 100e-6, 150e-6, 220e-6, 320e-6, 450e-6];
-
-/// Take the click at [s, e) out and see whether that healed it: nothing left
-/// around it, or in the 30 ms beyond (`around`), may come near `limit`. Leaves
-/// x alone when it did not.
-///
-/// The samples of the edge itself are lost and get rebuilt. The tail is not:
-/// it is a smooth decay with the music still under it, so its size is solved
-/// for along with the lost samples and it is subtracted.
-fn heal(x: &mut [f32], c: &[f64], s: usize, e: usize, limit: f32, around: f32, prm: &TickParams) -> Option<Click> {
+/// Take the click whose hit peaks at i out and see whether that healed it:
+/// nothing left around it, or in the 30 ms beyond (`around`), may come near
+/// `limit`. Leaves x alone when it did not.
+#[allow(clippy::too_many_arguments)]
+fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: usize, i: usize, limit: f32, around: f32, prm: &TickParams) -> Option<Click> {
     let p = prm.order;
     let near = prm.rate as usize * 3 / 2000;
-    let g0 = s - 1;
-    let span = prm.max_len.max(e + 1 - g0);
-    if g0 < near + p || g0 + 2 * span + near + p > x.len() {
+    let rise = hits.rise;
+    let from = i.checked_sub(near + rise)?;
+    let to = i + hits.reach + near + hits.taps(fr);
+    if from < p + LAGS || to + LAGS > x.len() {
         return None;
     }
-    let before: f64 = (g0 - near..g0).map(|i| lpc::fwd_err(x, c, i).powi(2)).sum::<f64>() / near as f64;
-    // every try is judged over the same stretch: how much error is left in it,
-    // plus a price for each sample given up and each decay added
-    let price = 12.0 * before;
-    let mut best: Option<(f64, usize, f64, Vec<f64>)> = None;
-    for grow in [1usize, 4, 8, 14, 22, 34, 50, 70] {
-        let g1 = e + grow;
-        if g1 - g0 > span {
-            break;
+    let at = i - from;
+    let both = errors(x, other, fr, from, to);
+    let m = matched(&both[view], fr);
+    let tall = likeness(&m[at - rise..], fr, hits).1;
+    let own = likeness(&matched(&both[ALONE], fr)[at - rise..], fr, hits).0;
+    // how much the other channel jumps at the same moment
+    let jump = match other {
+        Some(o) => {
+            let m = matched(&errors(o, None, fr, from, to)[0], fr);
+            (at - rise * 3..at + rise * 3).map(|j| likeness(&m[j - rise..], fr, hits).0).fold(0.0f32, f32::max)
         }
-        for tail in TAILS {
-            let Some((cost, sol)) = solve(x, c, g0, g1, tail, 2 * span, prm.rate) else { continue };
-            let total = cost + price * sol.len() as f64;
-            if best.as_ref().map(|b| total < b.0).unwrap_or(true) {
-                best = Some((total, g1, tail, sol));
-            }
-        }
-    }
-    let (_, g1, tail, sol) = best?;
-    let end = g0 + 2 * span;
-    let mut w: Vec<f32> = x[g0 - near - p..end + p].to_vec();
-    let w0 = g0 - near - p;
-    let gap = g1 - g0;
-    for (i, v) in w.iter_mut().enumerate().take(end - w0).skip(g0 - w0) {
-        let k = i + w0 - g0;
-        if k < gap {
-            *v = sol[k] as f32;
-        } else {
-            *v -= (sol[gap] * decay(k, tail, prm.rate)) as f32;
-        }
-    }
-    let err = |a: usize, b: usize| (a - w0..b - w0).map(|i| lpc::fwd_err(&w, c, i).abs() as f32).fold(0.0f32, f32::max);
-    if err(g0 - near, g0).max(err(g1, g1 + near.min(end - g1))).max(around) * proof(gap, prm.rate) > limit {
+        None => 0.0,
+    };
+    let jump = if jump > 5.0 * fr.sigma_other { jump / own } else { 0.0 };
+    // a click in the other channel shows up against it too, upside down, and
+    // one in both partly cancels: then this channel has to say it alone
+    if view == AGAINST && (jump > 0.5 || own < 0.5 * likeness(&m[at - rise..], fr, hits).0) {
         return None;
     }
-    let mut size = 0.0f32;
-    let mut len = gap;
-    for i in g0..end {
-        let d = (x[i] - w[i - w0]).abs();
-        size = size.max(d);
-        if d > 1e-5 {
-            len = i + 1 - g0;
+    // dirt sits in one wall of the groove, so a jump in both channels in the
+    // middle of busy music is likelier a drum. It has more to prove
+    let limit = if jump > 0.25 && around > BUSY * fr.sigma[view] { limit / 2.0 } else { limit };
+    // the median, since the first part of a big pop may be in there
+    let quiet: Vec<f64> = both[view][..at - rise].iter().map(|v| *v as f64).collect();
+    let noise = (1.4826 * lpc::median_abs(&quiet)).max(fr.sigma[view] as f64 * 0.7).powi(2);
+    let (start, hit) = solve(&m, at, &fr.hit, tall as f64, noise, hits)?;
+    // what is left of the error without it
+    let mut left = both[view].clone();
+    for (j, v) in hit.iter().enumerate() {
+        for (l, h) in left[start + j..].iter_mut().zip(&fr.hit) {
+            *l -= (h * v) as f32;
         }
-        x[i] = w[i - w0];
     }
-    Some(Click { pos: g0, len, size })
+    let m = matched(&left, fr);
+    let after = (at - near.min(at - rise)..(start + hit.len() + near).min(m.len() - hits.shapes[0].len())).map(|j| likeness(&m[j - rise..], fr, hits).0).fold(0.0f32, f32::max);
+    let top = hit.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let long = hit.iter().rposition(|v| v.abs() > 0.4 * top)? + 1 - hit.iter().position(|v| v.abs() > 0.4 * top)?;
+    let sigma = fr.sigma[view];
+    let around_it = &left[at - near..at + near];
+    let ordinary = (around_it.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / around_it.len() as f64).sqrt() as f32;
+    if long > prm.max_len {
+        return None;
+    }
+    let proof = proof(long, prm.rate);
+    // in a calm spot what is left may be plain noise. That is healed too
+    let calm = if around < CALM * sigma { NOISE_PEAKS * sigma } else { 0.0 };
+    if ordinary > (1.5 * sigma).max(0.1 * limit) || around * proof > limit || after * proof > (0.5 * limit).max(calm) {
+        return None;
+    }
+    // played through the preamp, it is the click
+    let pos = from + start;
+    let mut c = Click { pos, len: hit.len(), size: 0.0 };
+    let end = (hit.len() + hits.riaa.len()).min(x.len() - pos);
+    for j in 0..end {
+        let v: f64 = hit.iter().enumerate().take(j + 1).filter_map(|(k, h)| hits.riaa.get(j - k).map(|r| r * h)).sum();
+        x[pos + j] -= v as f32;
+        c.size = c.size.max(v.abs() as f32);
+        if v.abs() as f32 > c.size * 0.1 {
+            c.len = j + 1;
+        }
+    }
+    Some(c)
 }
 
-fn decay(k: usize, tau: f64, rate: u32) -> f64 {
-    (-(k as f64) / (tau * rate as f64)).exp()
-}
-
-/// The samples of [g0, g1) and the size of the tail after them that leave the
-/// least prediction error over `span` samples from g0. Returns what is left
-/// and the solution.
-fn solve(x: &[f32], c: &[f64], g0: usize, g1: usize, tail: f64, span: usize, rate: u32) -> Option<(f64, Vec<f64>)> {
-    let gap = g1 - g0;
-    let m = gap + 1;
-    // each row is one prediction error, written as known + sum(col * unknown)
-    let mut ata = vec![0.0f64; m * m];
-    let mut atb = vec![0.0f64; m];
-    let mut btb = 0.0;
-    let mut row = vec![0.0f64; m];
-    for r in 0..span {
-        let mut known = 0.0;
-        row.fill(0.0);
-        for (k, ck) in c.iter().enumerate() {
-            let i = g0 + r - k.min(g0 + r);
-            if i >= g0 && i < g1 {
-                row[i - g0] += ck;
-            } else {
-                known += ck * x[i] as f64;
-                if i >= g1 {
-                    row[gap] -= ck * decay(i - g0, tail, rate);
-                }
-            }
-        }
-        btb += known * known;
-        let first = r.saturating_sub(c.len() - 1).min(gap);
-        let last = (r + 1).min(gap);
-        let used: Vec<usize> = (first..last).chain(gap..m).collect();
-        for (n, &a) in used.iter().enumerate() {
-            atb[a] -= row[a] * known;
-            for &b in &used[n..] {
-                ata[a * m + b] += row[a] * row[b];
+/// The likeliest hit with its peak around `at`, given `m`, the error matched
+/// against a one-sample hit, its height `tall` and the level of the noise.
+/// Knowing what hits look like keeps it from taking music along that it cannot
+/// tell from one. Returns where it starts and its samples.
+fn solve(m: &[f32], at: usize, h: &[f64], tall: f64, noise: f64, hits: &Hits) -> Option<(usize, Vec<f64>)> {
+    let mut best: Option<(f64, usize, Vec<f64>)> = None;
+    let scale = noise / (tall * tall).max(1e-20);
+    for k in &hits.kinds {
+        let n = k.n;
+        // samples meet each other through the filter's autocorrelation
+        let rc: Vec<f64> = (0..n).map(|l| h.iter().zip(h.get(l..).unwrap_or(&[])).map(|(a, b)| a * b).sum()).collect();
+        let sum: Vec<f64> = (0..n * n).map(|i| rc[(i / n).abs_diff(i % n)] + scale * k.stiff[i]).collect();
+        let l = lower(&sum, n)?;
+        let known = 2.0 * (0..n).map(|i| l[i * n + i].ln()).sum::<f64>() - n as f64 * scale.ln() - k.log_det;
+        for shift in 0..SHIFTS {
+            let Some(start) = (at + shift).checked_sub(k.before + 1) else { continue };
+            let mut y: Vec<f64> = m[start..start + n].iter().map(|v| *v as f64).collect();
+            forward(&l, n, &mut y);
+            // how much likelier it makes the error, less what this many free
+            // samples would explain of plain noise
+            let gain = y.iter().map(|v| v * v).sum::<f64>() - noise * known;
+            if gain > best.as_ref().map(|b| b.0).unwrap_or(0.0) {
+                backward(&l, n, &mut y);
+                best = Some((gain, start, y));
             }
         }
     }
-    // Cholesky on the upper triangle, nudged so that near-equal decays solve
-    let mut l = vec![0.0f64; m * m];
-    for i in 0..m {
-        for j in 0..=i {
-            let mut v = ata[j * m + i] * if i == j { 1.0 + 1e-9 } else { 1.0 };
-            for k in 0..j {
-                v -= l[i * m + k] * l[j * m + k];
-            }
-            if i == j {
-                if v <= 0.0 {
-                    return None;
-                }
-                l[i * m + i] = v.sqrt();
-            } else {
-                l[i * m + j] = v / l[j * m + j];
-            }
-        }
-    }
-    let mut y = atb.clone();
-    for i in 0..m {
-        for k in 0..i {
-            y[i] -= l[i * m + k] * y[k];
-        }
-        y[i] /= l[i * m + i];
-    }
-    let left = btb - y.iter().map(|v| v * v).sum::<f64>();
-    for i in (0..m).rev() {
-        for k in i + 1..m {
-            y[i] -= l[k * m + i] * y[k];
-        }
-        y[i] /= l[i * m + i];
-    }
-    Some((left.max(0.0), y))
+    best.map(|(_, start, y)| (start, y))
 }
 
 #[cfg(test)]
@@ -305,9 +686,51 @@ mod tests {
             .collect()
     }
 
-    /// A stylus hitting dirt: an edge two samples long and a decay.
-    fn click(size: f32, tau: f32) -> Vec<f32> {
-        (0..60).map(|k| size * if k < 2 { (k + 1) as f32 / 3.0 } else { (-(k as f32 - 2.0) / tau).exp() }).collect()
+    /// A stylus hitting dirt, `wide` seconds across, as it comes out of the
+    /// preamp: a slope up to the hit, the hit, a dip after it, then RIAA.
+    fn click(size: f32, wide: f64, rate: u32) -> Vec<f32> {
+        let fs = rate as f64;
+        let bump = |t: f64, at: f64| (-0.5 * ((t - at) / wide).powi(2)).exp();
+        let [a, z, b] = RIAA.map(|t| (-1.0 / (t * fs)).exp());
+        let (mut x1, mut y1, mut y2) = (0.0, 0.0, 0.0);
+        let v: Vec<f64> = (0..rate as usize / 50)
+            .map(|i| {
+                let t = i as f64 / fs - 400e-6;
+                let x = bump(t, 0.0) - 0.35 * bump(t, 2.5 * wide) - if (-220e-6..-2.0 * wide).contains(&t) { 0.07 } else { 0.0 };
+                let y = x - z * x1 + (a + b) * y1 - a * b * y2;
+                (x1, y1, y2) = (x, y, y1);
+                y
+            })
+            .collect();
+        let top = v.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        v.iter().map(|v| (v / top) as f32 * size).collect()
+    }
+
+    fn add(x: &mut [f32], at: usize, c: &[f32]) {
+        for (x, c) in x[at..].iter_mut().zip(c) {
+            *x += c;
+        }
+    }
+
+    /// Energy of the difference around `at`.
+    fn off(x: &[f32], clean: &[f32], at: usize) -> f32 {
+        (at..at + 200).map(|i| (x[i] - clean[i]).powi(2)).sum()
+    }
+
+    /// A slow chord, a different one in each channel, over a voice in the
+    /// middle, with a little hiss of its own in each.
+    fn quiet_music(n: usize, rate: u32) -> [Vec<f32>; 2] {
+        let mut seed = 3;
+        let mut air = 0.0f32;
+        let mut out = [Vec::new(), Vec::new()];
+        for i in 0..n {
+            let t = i as f64 / rate as f64 * std::f64::consts::TAU;
+            air += 0.4 * (0.02 * noise(&mut seed) - air);
+            for (c, f) in out.iter_mut().zip([220.0, 277.2]) {
+                c.push(air + (0.03 * (f * t).sin() + 0.01 * (3.0 * f * t).sin()) as f32 + 3e-4 * noise(&mut seed));
+            }
+        }
+        out
     }
 
     fn params() -> TickParams {
@@ -318,24 +741,21 @@ mod tests {
     fn clicks_go_and_loud_music_stays() {
         let clean = loud_music(RATE as usize * 6);
         let mut untouched = clean.clone();
-        let on_music = process(&mut untouched, 0, &params()).len();
+        let on_music = process(std::slice::from_mut(&mut untouched), 0, &params())[0].len();
         let old = super::super::declick::process(&mut clean.clone(), 0, &super::super::declick::ClickParams { threshold_db: 13.0, max_len: 96, order: 24, passes: 2 }).len();
         assert!(on_music <= 3 && old > 10 * on_music.max(1), "{on_music} repairs of clean music, {old} by the plain declicker");
 
         let mut x = clean.clone();
         let at: Vec<usize> = (1..28).map(|k| k * 10007).collect();
         for (j, &a) in at.iter().enumerate() {
-            for (k, v) in click(if j % 2 == 0 { 0.4 } else { -0.4 }, 4.0 + (j % 5) as f32 * 2.0).iter().enumerate() {
-                x[a + k] += v;
-            }
+            add(&mut x, a, &click(if j % 2 == 0 { 0.4 } else { -0.4 }, 16e-6 + (j % 5) as f64 * 3e-6, RATE));
         }
-        let energy = |x: &[f32], a: usize| (a - 20..a + 90).map(|i| (x[i] - clean[i]).powi(2)).sum::<f32>();
-        let before: Vec<f32> = at.iter().map(|a| energy(&x, *a)).collect();
-        let hits = process(&mut x, 0, &params());
-        let found = at.iter().filter(|a| hits.iter().any(|h| h.pos <= **a + 4 && h.pos + h.len > **a)).count();
+        let before: Vec<f32> = at.iter().map(|a| off(&x, &clean, *a)).collect();
+        let hits = process(std::slice::from_mut(&mut x), 0, &params()).remove(0);
+        let found = at.iter().filter(|a| hits.iter().any(|h| h.pos <= **a + 20 && h.pos + h.len > **a + 10)).count();
         assert!(found * 10 >= at.len() * 8, "found {found} of {}", at.len());
-        // edge and tail: what is left of a typical one is under a tenth
-        let mut left: Vec<f32> = at.iter().zip(&before).map(|(a, b)| energy(&x, *a) / b).collect();
+        // hit and tail: what is left of a typical one is under a tenth
+        let mut left: Vec<f32> = at.iter().zip(&before).map(|(a, b)| off(&x, &clean, *a) / b).collect();
         left.sort_by(f32::total_cmp);
         assert!(left[left.len() / 2] < 0.1, "{left:?}");
     }
@@ -344,21 +764,87 @@ mod tests {
     fn a_block_decides_like_the_whole() {
         let mut x = loud_music(RATE as usize * 4);
         for a in (5000..180000).step_by(9001) {
-            for (k, v) in click(0.35, 7.0).iter().enumerate() {
-                x[a + k] += v;
+            add(&mut x, a, &click(0.35, 20e-6, RATE));
+        }
+        // the same samples as if they were 96 kHz, starting off its grid
+        for (rate, a) in [(RATE, 60000), (2 * RATE, 60001)] {
+            let prm = TickParams { rate, ..params() };
+            let mut whole = vec![x.clone(), x.iter().map(|v| -0.5 * v).collect()];
+            let source = whole.clone();
+            process(&mut whole, 0, &prm);
+            let (b, pad) = (a + 50000, rate as usize * 3 / 10);
+            let mut part: Vec<Vec<f32>> = source.iter().map(|c| c[a - pad..b + pad].to_vec()).collect();
+            process(&mut part, (a - pad) as i64, &prm);
+            for (w, p) in whole.iter().zip(&part) {
+                assert!(w[a..b].iter().zip(&p[pad..]).all(|(x, y)| (x - y).abs() < 1e-6), "{rate}");
             }
         }
-        let mut whole = x.clone();
-        process(&mut whole, 0, &params());
-        let (a, b, pad) = (60000, 110000, 14400);
-        let mut part = x[a - pad..b + pad].to_vec();
-        process(&mut part, (a - pad) as i64, &params());
-        assert_eq!(whole[a..b], part[pad..pad + b - a]);
     }
 
     #[test]
     fn silence_and_short_buffers_are_fine() {
-        assert!(process(&mut [0.0; 100], 0, &params()).is_empty());
-        assert!(process(&mut vec![0.0; 20000], 3, &params()).is_empty());
+        assert!(process(&mut [vec![0.0; 100]], 0, &params())[0].is_empty());
+        assert!(process(&mut [vec![0.0; 20000], vec![0.0; 20000]], 3, &params()).iter().all(|c| c.is_empty()));
+    }
+
+    /// Small ticks in one channel, under music seven times as loud.
+    #[test]
+    fn the_other_channel_says_what_the_music_was() {
+        for rate in [RATE, 2 * RATE] {
+            let n = rate as usize * 6;
+            let clean = quiet_music(n, rate);
+            let mut x = clean.to_vec();
+            let at: Vec<usize> = (1..38).map(|k| k * n / 40).collect();
+            for (j, a) in at.iter().enumerate() {
+                add(&mut x[j % 2], *a, &click(if j % 3 == 0 { -0.006 } else { 0.006 }, 18e-6, rate));
+            }
+            let prm = TickParams { rate, max_len: rate as usize / 500, ..params() };
+            let dirty = x.clone();
+            let mut alone = 0;
+            for (c, x) in x.iter().enumerate() {
+                let h = process(&mut [x.clone()], 0, &prm).remove(0);
+                alone += at.iter().skip(c).step_by(2).filter(|a| h.iter().any(|h| h.pos.abs_diff(**a) < rate as usize / 1000)).count();
+            }
+            let hits = process(&mut x, 0, &prm);
+            let mut left: Vec<f32> = Vec::new();
+            for (j, a) in at.iter().enumerate() {
+                if hits[j % 2].iter().any(|h| h.pos.abs_diff(*a) < rate as usize / 1000) {
+                    left.push(off(&x[j % 2], &clean[j % 2], *a) / off(&dirty[j % 2], &clean[j % 2], *a));
+                }
+            }
+            left.sort_by(f32::total_cmp);
+            assert!(left.len() * 10 >= at.len() * 7 && left.len() > 3 * alone, "{rate}: {} of {} with both channels, {alone} with one", left.len(), at.len());
+            assert!(left[left.len() / 2] < 0.5, "{rate}: {left:?}");
+        }
+    }
+
+    /// The stylus thrown for a third of a millisecond, in near silence.
+    #[test]
+    fn a_big_pop_goes_whole() {
+        let clean = quiet_music(RATE as usize * 2, RATE).map(|c| c.iter().map(|v| v * 0.1).collect::<Vec<f32>>());
+        let mut x = clean.to_vec();
+        add(&mut x[0], 40000, &click(0.2, 60e-6, RATE));
+        add(&mut x[0], 40012, &click(-0.25, 20e-6, RATE));
+        let before = off(&x[0], &clean[0], 40000);
+        process(&mut x, 0, &params());
+        let left = 10.0 * (off(&x[0], &clean[0], 40000) / before).log10();
+        assert!(left < -20.0, "{left} dB");
+        assert!(x[1] == clean[1], "the other channel was touched");
+    }
+
+    /// The same record as a mono file with two equal channels.
+    #[test]
+    fn two_copies_of_one_channel_stay_equal() {
+        let mut x = loud_music(RATE as usize * 3);
+        for a in (9000..130000).step_by(12007) {
+            add(&mut x, a, &click(0.4, 20e-6, RATE));
+        }
+        let mut one = vec![x.clone()];
+        let mut two = vec![x.clone(), x];
+        process(&mut one, 0, &params());
+        let found = process(&mut two, 0, &params());
+        assert!(found[0].len() >= 8, "{}", found[0].len());
+        assert!(two[0] == two[1], "the channels came apart");
+        assert!(one[0] == two[0]);
     }
 }

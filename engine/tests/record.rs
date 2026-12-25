@@ -148,9 +148,10 @@ fn the_report_does_not_call_music_a_noise_floor() {
     let n = auto::learn_noise(&studio).unwrap();
     let mut chain = Chain::default();
     tune::apply(&mut chain, &mut None, &tune::measure(&studio));
-    let quietest = |from: usize, to: usize| loudness::noise_floor_db(&render::render_range(&studio, &SourceFx::default(), &chain, (from * RATE as usize) as i64, (to - from) * RATE as usize, false, false, false).out, RATE);
-    assert!(export::reaches_the_noise(quietest(0, 3), &n), "the lead-in is noise");
-    assert!(!export::reaches_the_noise(quietest(10, 80), &n), "the music is not");
+    let fx = SourceFx::default();
+    let quietest = |from: usize, to: usize| loudness::noise_floor_db(&render::render_range(&studio, &fx, &chain, (from * RATE as usize) as i64, (to - from) * RATE as usize, false, false, false).out, RATE);
+    assert!(export::reaches_the_noise(quietest(0, 3), &studio, &fx, &chain, &n), "the lead-in is noise");
+    assert!(!export::reaches_the_noise(quietest(10, 80), &studio, &fx, &chain, &n), "the music is not");
 }
 
 #[test]

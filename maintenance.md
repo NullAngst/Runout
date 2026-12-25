@@ -42,7 +42,7 @@ The build and the checks run on `ubuntu-22.04` on purpose: an AppImage only star
 
 ## Where things live
 
-- `engine/` has all the audio work and no UI. One feature per file for the newer parts: `flac_write.rs` (writing), `verify.rs` (reading back), `checksums.rs` (the sums file), `cuts.rs` (cuts), `export_names.rs` (which file each track goes to, decided before anything is written), `dsp/ticks.rs` (clicks that stand alone, edge and tail), `groove_noise.rs` (bare groove to learn noise from), `rotation.rs` (platter speed and flips, from the warp), `channel_balance.rs` (balance, from the bass), `tune.rs` (Match to this record: runs those and sets the stages).
+- `engine/` has all the audio work and no UI. One feature per file for the newer parts: `flac_write.rs` (writing), `verify.rs` (reading back), `checksums.rs` (the sums file), `cuts.rs` (cuts), `export_names.rs` (which file each track goes to, decided before anything is written), `dsp/ticks.rs` (clicks that stand alone, as a hit played through RIAA), `groove_noise.rs` (bare groove to learn noise from), `rotation.rs` (platter speed and flips, from the warp), `channel_balance.rs` (balance, from the bass), `tune.rs` (Match to this record: runs those and sets the stages).
 - `cli/` is the headless `runout` command.
 - `app/` is the Tauri shell: commands, playback, capture.
 - `ui/` only draws and calls commands. Colors are tokens in `ui/src/styles.css`.
