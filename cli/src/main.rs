@@ -29,10 +29,10 @@ USAGE
   runout process [OPTIONS] PATH...
       Restore and export. A PATH that is a folder is imported as one album
       (files in tag/track order, subfolders as discs). A PATH that is a file is
-      one side and stays one track. Every file is played as captured: no
-      fades at track edges, no leveling, unless asked for. Every exported
-      file is read back in full and checked, and checksums.sha256 is written
-      next to them.
+      one side and stays one track. Titles, numbers, artist and album come
+      from the files' tags. Every file is played as captured: no fades at
+      track edges, no leveling, unless asked for. Every exported file is read
+      back in full and checked, and checksums.sha256 is written next to them.
       --medium ID       medium preset (default vinyl-lp); see runout media
       --deck NAME       deck profile to apply
       --preset auto     vinyl: measure each album and set the stages from what

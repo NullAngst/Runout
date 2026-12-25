@@ -4,9 +4,9 @@
 //! The quietest spot of a side is not always that. A live record never stops,
 //! and a capture trimmed to the music has no lead-in, so the quietest spot is
 //! an audience or a held chord. Learned as noise, it gets taken out of
-//! everything. Bare groove sits far below the music, and that is what is
-//! checked here. Levels are taken above 300 Hz, since rumble and warp are often
-//! louder than the hiss.
+//! everything. Bare groove sits far below the music and it holds still: a fade
+//! slides past that level and a quiet intro jumps around it. Levels are taken
+//! above 300 Hz, since rumble and warp are often louder than the hiss.
 
 use crate::audio::SourceAudio;
 use crate::dsp::biquad;
@@ -17,6 +17,10 @@ const STEP_S: f64 = 0.05;
 const BELOW_AT_EDGE_DB: f32 = 22.0;
 /// The same for one anywhere else, where a pause in the music is likelier.
 const BELOW_ANYWHERE_DB: f32 = 32.0;
+/// How far apart the readings in bare groove may be, the odd click left out,
+/// and how far it may get louder or quieter from its first half to its second.
+const SPREAD_DB: f32 = 6.0;
+const SLIDE_DB: f32 = 3.0;
 
 pub struct Levels {
     step: usize,
@@ -59,15 +63,15 @@ impl Levels {
     /// Is [from, to), near the start or end of a side, bare groove? Goes by the
     /// level it mostly has: a lead-in with clicks in it still is one.
     pub fn bare_at_edge(&self, from: usize, to: usize) -> bool {
-        let mut v: Vec<f32> = self.db.get(from / self.step..(to / self.step).min(self.db.len())).unwrap_or(&[]).iter().flatten().copied().collect();
-        v.sort_by(f32::total_cmp);
-        v.get(v.len() / 2).is_some_and(|l| self.music_db - l >= BELOW_AT_EDGE_DB)
+        let v = self.db.get(from / self.step..(to / self.step).min(self.db.len())).unwrap_or(&[]);
+        steady(v) && middle(v).is_some_and(|l| self.music_db - l >= BELOW_AT_EDGE_DB)
     }
 
     /// The quietest bare groove anywhere, up to 1.5 s of it.
     pub fn bare_anywhere(&self) -> Option<(usize, usize)> {
         const LEAST: usize = 3;
         let quietest = (0..self.db.len().saturating_sub(LEAST - 1))
+            .filter(|i| steady(&self.db[*i..i + LEAST]))
             .filter_map(|i| self.loudest(i * self.step, (i + LEAST) * self.step).map(|l| (i, l)))
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
         let (i, l) = quietest;
@@ -100,4 +104,26 @@ impl Levels {
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v.into_iter().take(n).map(|x| x.1).collect()
     }
+}
+
+/// The level half of the readings are under.
+fn middle(v: &[Option<f32>]) -> Option<f32> {
+    let mut v: Vec<f32> = v.iter().flatten().copied().collect();
+    v.sort_by(f32::total_cmp);
+    v.get(v.len() / 2).copied()
+}
+
+/// Does the level hold still, but for a click here and there?
+fn steady(v: &[Option<f32>]) -> bool {
+    let mut s: Vec<f32> = v.iter().flatten().copied().collect();
+    if s.is_empty() {
+        return false;
+    }
+    s.sort_by(f32::total_cmp);
+    let odd = s.len() / 5;
+    let (first, second) = v.split_at(v.len() / 2);
+    let slide = middle(first).zip(middle(second)).map(|(a, b)| (a - b).abs()).unwrap_or(0.0);
+    // too few readings to say anything about halves
+    let slides = v.len() >= 8 && slide > SLIDE_DB;
+    s[s.len() - 1 - odd] - s[odd] <= SPREAD_DB && !slides
 }

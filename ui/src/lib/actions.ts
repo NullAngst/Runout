@@ -328,6 +328,7 @@ export function onJob(job: string, ok: boolean, data: any, error: string | undef
       fit();
       ui.step = 1;
       toast(job === 'folder' ? 'Folder imported.'
+        : data.project.sources.at(-1)?.kind === 'folder' ? 'Imported as one track per file, with the names from their tags.'
         : isComplete() ? 'Imported as one track. Put the track boundaries in by hand in the Split step.'
         : 'Imported as one track per side. Put the track boundaries in by hand in the Split step.');
       ui.found = data.notes ?? [];

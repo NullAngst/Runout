@@ -118,7 +118,7 @@ pub fn strip_number(name: &str) -> String {
     }
 }
 
-fn most_common(v: Vec<String>) -> String {
+pub(crate) fn most_common(v: Vec<String>) -> String {
     let mut counts: Vec<(String, usize)> = Vec::new();
     for s in v.into_iter().filter(|s| !s.trim().is_empty()) {
         if let Some(c) = counts.iter_mut().find(|c| c.0 == s) {

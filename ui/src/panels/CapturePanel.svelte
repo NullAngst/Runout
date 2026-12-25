@@ -163,7 +163,7 @@
     {#if ui.view && (complete || (vinyl && !ui.view.project.sources.length))}
       <button class:primary={complete} onclick={() => importFiles(true)} disabled={cap.active} title="One file holding the whole release, with the flips and record changes already cut out. Nothing gets labeled by side: it arrives as one track for you to split.">Complete capture{#if complete}<span class="key">Ctrl+I</span>{/if}</button>
     {/if}
-    {#if !complete}<button onclick={() => importFiles()} disabled={cap.active} title="WAV, FLAC, AIFF, OGG or MP3. One file per side works best.">Import files<span class="key">Ctrl+I</span></button>{/if}
+    {#if !complete}<button onclick={() => importFiles()} disabled={cap.active} title="WAV, FLAC, AIFF, OGG or MP3. One file per side works best. Songs with tags come in as tracks with their titles and numbers.">Import files<span class="key">Ctrl+I</span></button>{/if}
     <button onclick={importFolder} disabled={cap.active} title="An old digitization already split into tracks: every file becomes a region, in order">Import folder<span class="key">Ctrl+Shift+I</span></button>
   </div>
 

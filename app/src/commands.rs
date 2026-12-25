@@ -10,8 +10,9 @@ use runout_engine::audio::{self, SourceAudio};
 use runout_engine::chain::{Chain, ChannelModeKind, Repair};
 use runout_engine::media::{self, CapturePath, DeckProfile, Family, MediumPreset};
 use runout_engine::project::{self, ImportItem, Project, SourceKind, AUTOSAVE_FILE, PROJECT_FILE};
-use runout_engine::{auto, batch, channel_balance, export, ops, presets, render, rotation, tiles, tune};
+use runout_engine::{album_match, auto, batch, channel_balance, export, import_tags, ops, presets, render, rotation, tiles, tune};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -343,28 +344,53 @@ fn view_with_notes(st: &App, inner: &Inner, notes: &[String]) -> R<serde_json::V
     Ok(v)
 }
 
-/// Measure a side and set every cleaning stage from what is there.
+/// Measure a side and set every cleaning stage from what is there. A song that
+/// came in from a folder is measured along with the rest of it.
 #[tauri::command]
 pub fn match_record(app: AppHandle, st: State<'_, App>, source_id: u64) -> R<()> {
-    let a = st.inner.lock().unwrap().audio.get(&source_id).cloned().ok_or("add some audio first")?;
+    let files: Vec<(u64, Arc<SourceAudio>)> = {
+        let inner = st.inner.lock().unwrap();
+        let p = &inner.project;
+        let song = p.source(source_id).is_some_and(|s| s.kind == SourceKind::Folder);
+        let picked = |s: &project::Source| s.id == source_id || (song && s.raw && s.kind == SourceKind::Folder);
+        p.sources.iter().filter(|s| picked(s)).filter_map(|s| inner.audio.get(&s.id).map(|a| (s.id, a.clone()))).collect()
+    };
+    if files.is_empty() {
+        return Err("add some audio first".into());
+    }
     st.begin_job("match")?;
     std::thread::spawn(move || {
         let st = app_state(&app);
         let r = (|| -> R<serde_json::Value> {
-            progress(&app, "match", 0.2, "Measuring the record");
-            let f = tune::measure(&a);
+            let (ids, audio): (Vec<u64>, Vec<_>) = files.into_iter().unzip();
+            let found = measure(&app, "match", &audio, 0.0)?;
             let mut inner = st.inner.lock().unwrap();
             let mut p = inner.project.clone();
             if p.medium.preset.family != Family::Vinyl {
                 return Err("this is for vinyl".into());
             }
-            let notes = tune::match_project(&mut p, source_id, &f);
+            let notes = album_match::apply(&mut p, &ids.into_iter().zip(found).collect::<Vec<_>>());
             st.commit(&mut inner, p, "Match to this record");
             view_with_notes(&st, &inner, &notes)
         })();
         st.end_job(&app, "match", r);
     });
     Ok(())
+}
+
+/// Measure files for Match, showing how far along it is from `from` on.
+fn measure(app: &AppHandle, job: &str, files: &[Arc<SourceAudio>], from: f32) -> R<Vec<tune::Found>> {
+    let st = app_state(app);
+    let mut found = Vec::new();
+    for (i, a) in files.iter().enumerate() {
+        if st.cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let text = if files.len() > 1 { format!("Measuring the record: {} of {}", i + 1, files.len()) } else { "Measuring the record".into() };
+        progress(app, job, from + (1.0 - from) * i as f32 / files.len() as f32, &text);
+        found.push(tune::measure(a));
+    }
+    Ok(found)
 }
 
 fn need_dir(inner: &Inner) -> R<PathBuf> {
@@ -382,18 +408,18 @@ pub fn import_files(app: AppHandle, st: State<'_, App>, paths: Vec<String>, comp
             let n = paths.len().max(1);
             let mut loaded = Vec::new();
             for (i, path) in paths.iter().enumerate() {
-                progress(&app, "import", i as f32 / n as f32, &format!("Reading {}", Path::new(path).file_name().unwrap_or_default().to_string_lossy()));
+                progress(&app, "import", 0.5 * i as f32 / n as f32, &format!("Reading {}", Path::new(path).file_name().unwrap_or_default().to_string_lossy()));
                 let a = Arc::new(audio::decode_file(Path::new(path)).map_err(e)?);
-                loaded.push((path.clone(), a));
+                loaded.push((import_tags::item(Path::new(path), 0), a));
             }
             let complete = complete.unwrap_or(false);
-            let found = match loaded.first() {
-                Some((_, a)) if matches_on_arrival(&st, complete) => {
-                    progress(&app, "import", 0.9, "Measuring the record");
-                    Some(tune::measure(a))
-                }
-                _ => None,
-            };
+            if !complete && import_tags::are_songs(loaded.iter().map(|(it, a)| (&it.tags, a.duration()))) {
+                let (mut items, audio): (Vec<_>, Vec<_>) = loaded.into_iter().unzip();
+                let audio = items.iter().map(|it| it.path.clone()).zip(audio).collect();
+                project::sort_import(&mut items);
+                return add_songs(&app, "import", items, audio, "Import files");
+            }
+            let found = if matches_on_arrival(&st, complete) { measure(&app, "import", &loaded.iter().map(|l| l.1.clone()).collect::<Vec<_>>(), 0.5)? } else { Vec::new() };
             progress(&app, "import", 0.95, "Analysing");
             let mut inner = st.inner.lock().unwrap();
             let mut p = inner.project.clone();
@@ -405,18 +431,30 @@ pub fn import_files(app: AppHandle, st: State<'_, App>, paths: Vec<String>, comp
                 pr.save();
             }
             let naming = if complete { media::SideNaming::Complete } else { p.medium.preset.side_naming };
-            let mut notes = Vec::new();
-            for (path, a) in loaded {
+            let fresh = tune::on_arrival(&p);
+            let (mut added, mut tags) = (Vec::new(), Vec::new());
+            for (it, a) in loaded {
                 let n_sides = p.sources.iter().filter(|s| s.kind != SourceKind::Folder).count();
                 let name = naming.name(n_sides);
-                let fresh = tune::on_arrival(&p);
-                let sid = ops::add_source(&mut p, &path, SourceKind::File, true, &name, &a);
+                let sid = ops::add_source(&mut p, &it.path, SourceKind::File, true, &name, &a);
                 ops::auto_new_source(&mut p, sid, &a);
-                if let (true, Some(f)) = (fresh, &found) {
-                    notes = tune::match_project(&mut p, sid, f);
-                }
                 // one track per side: boundaries go in by hand
-                ops::whole_source_track(&mut p, sid, &a);
+                let track = ops::whole_source_track(&mut p, sid, &a);
+                added.push((sid, a));
+                tags.push((track, it.tags));
+            }
+            for (track, t) in &tags {
+                if complete {
+                    import_tags::to_release(&mut p, t);
+                } else {
+                    import_tags::to_track(&mut p, *track, t);
+                }
+            }
+            let mut notes = Vec::new();
+            if fresh && !found.is_empty() {
+                notes = album_match::apply(&mut p, &added.iter().map(|x| x.0).zip(found).collect::<Vec<_>>());
+            }
+            for (sid, a) in added {
                 tone_on_arrival(&mut p, sid, &a);
                 inner.audio.insert(sid, a);
             }
@@ -426,6 +464,31 @@ pub fn import_files(app: AppHandle, st: State<'_, App>, paths: Vec<String>, comp
         st.end_job(&app, "import", r);
     });
     Ok(())
+}
+
+/// Add files that are one song each, and match the stages to all of them.
+fn add_songs(app: &AppHandle, job: &str, items: Vec<ImportItem>, audio: HashMap<String, Arc<SourceAudio>>, what: &str) -> R<serde_json::Value> {
+    let st = app_state(app);
+    let raw: Vec<Arc<SourceAudio>> = items.iter().filter(|i| i.raw).map(|i| audio[&i.path].clone()).collect();
+    let found = if !raw.is_empty() && matches_on_arrival(&st, false) { measure(app, job, &raw, 0.5)? } else { Vec::new() };
+    progress(app, job, 0.95, "Adding the files");
+    let mut inner = st.inner.lock().unwrap();
+    let mut p = inner.project.clone();
+    let fresh = tune::on_arrival(&p);
+    let added = ops::import_items(&mut p, &items, &mut |path| audio.get(path).cloned().ok_or_else(|| runout_engine::Error::Project(format!("{path} was not read")))).map_err(e)?;
+    let raw: Vec<&(u64, Arc<SourceAudio>)> = added.iter().filter(|(sid, _)| p.source(*sid).is_some_and(|s| s.raw)).collect();
+    let mut notes = Vec::new();
+    if let Some((sid, a)) = raw.first() {
+        ops::auto_new_source(&mut p, *sid, a);
+        if fresh && !found.is_empty() {
+            notes = album_match::apply(&mut p, &raw.iter().map(|x| x.0).zip(found).collect::<Vec<_>>());
+        }
+    }
+    for (sid, a) in added {
+        inner.audio.insert(sid, a);
+    }
+    st.commit(&mut inner, p, what);
+    view_with_notes(&st, &inner, &notes)
 }
 
 #[tauri::command]
@@ -443,38 +506,15 @@ pub fn folder_commit(app: AppHandle, st: State<'_, App>, items: Vec<ImportItem>)
             // Read everything first and take the project after: this can run for
             // minutes, and edits made in the meantime have to stay.
             let n = items.len().max(1);
-            let mut loaded = std::collections::HashMap::new();
+            let mut loaded = HashMap::new();
             for (i, it) in items.iter().enumerate() {
                 if st.cancel.load(Ordering::Relaxed) {
                     return Err("cancelled".into());
                 }
-                progress(&app, "folder", i as f32 / n as f32, &format!("Reading {}", Path::new(&it.path).file_name().unwrap_or_default().to_string_lossy()));
+                progress(&app, "folder", 0.5 * i as f32 / n as f32, &format!("Reading {}", Path::new(&it.path).file_name().unwrap_or_default().to_string_lossy()));
                 loaded.insert(it.path.clone(), Arc::new(audio::decode_file(Path::new(&it.path)).map_err(e)?));
             }
-            let found = match items.iter().find(|i| i.raw) {
-                Some(i) if matches_on_arrival(&st, false) => {
-                    progress(&app, "folder", 0.9, "Measuring the record");
-                    Some(tune::measure(&loaded[&i.path]))
-                }
-                _ => None,
-            };
-            progress(&app, "folder", 0.95, "Adding the files");
-            let mut inner = st.inner.lock().unwrap();
-            let mut p = inner.project.clone();
-            let fresh = tune::on_arrival(&p);
-            let mut notes = Vec::new();
-            let added = ops::import_items(&mut p, &items, &mut |path| loaded.get(path).cloned().ok_or_else(|| runout_engine::Error::Project(format!("{path} was not read")))).map_err(e)?;
-            if let Some((sid, a)) = added.iter().find(|(sid, _)| p.source(*sid).map(|s| s.raw).unwrap_or(false)) {
-                ops::auto_new_source(&mut p, *sid, a);
-                if let (true, Some(f)) = (fresh, &found) {
-                    notes = tune::match_project(&mut p, *sid, f);
-                }
-            }
-            for (sid, a) in added {
-                inner.audio.insert(sid, a);
-            }
-            st.commit(&mut inner, p, "Import folder");
-            view_with_notes(&st, &inner, &notes)
+            add_songs(&app, "folder", items, loaded, "Import folder")
         })();
         st.end_job(&app, "folder", r);
     });

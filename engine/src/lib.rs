@@ -1,6 +1,7 @@
 //! Runout engine: everything that touches audio. Shared by the desktop app and
 //! the `runout` command-line tool.
 
+pub mod album_match;
 pub mod analysis;
 pub mod audio;
 pub mod batch;
@@ -14,6 +15,7 @@ pub mod export;
 pub mod export_names;
 pub mod flac_write;
 pub mod groove_noise;
+pub mod import_tags;
 pub mod info_file;
 pub mod level;
 pub mod media;

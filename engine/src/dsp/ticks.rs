@@ -16,6 +16,12 @@
 //!   another, all about as tall. A click has nothing like it within 30 ms.
 //! - It heals. Take it out and what is around it is ordinary again. Take a
 //!   slice out of a drum hit and the rest of the hit is still there.
+//! - Big ones are rare. A record has a lot of small clicks and few loud ones,
+//!   no matter how loud the music is. Loud guitars throw up something that
+//!   just about passes for a big click several times a second. So the bigger
+//!   it is, the further it has to stand out.
+//! - It is not on the beat. The beater of a kick drum is as short as a click,
+//!   but it is in the middle, so both channels jump at once and the same way.
 
 use super::declick::{clean_fit, Click};
 use super::lpc;
@@ -53,13 +59,32 @@ const PASSES: usize = 3;
 const CALM: f32 = 4.3;
 const BUSY: f32 = 5.2;
 /// Above 17 kHz against 10 kHz: a hit below this stops short, one above that
-/// goes all the way, dB.
-const STOPS_DB: f64 = -20.0;
-const FULL_DB: f64 = -12.0;
+/// goes all the way, dB. Looked at up to 18.5 kHz, since a 44.1 kHz capture is
+/// often already on its way down at 19.
+const PAST: (f64, f64) = (17000.0, 18500.0);
+const STOPS_DB: f64 = -18.5;
+const FULL_DB: f64 = -10.7;
 /// As little as a hit next to certain dirt may have.
 const DULLEST_DB: f64 = -30.0;
 /// How tall plain noise gets within a few milliseconds.
 const NOISE_PEAKS: f32 = 3.6;
+/// How far over the noise level a click with a peak of RARE_FROM_DB has to be,
+/// and how much further for every dB more. Real clicks get some eight times
+/// rarer per 12 dB, while what loud music throws up by chance gets rarer the
+/// further out it is: below this line it is likelier the music.
+const RARE_FROM_DB: f32 = -36.0;
+const RARE_BAR: f32 = 8.0;
+const RARE_PER_DB: f32 = 0.25;
+/// A hit in both channels, this alike and this close in size, was recorded:
+/// kick drums are in the middle.
+const IN_STEP: f64 = 0.2;
+const BOTH_JUMP: f32 = 0.35;
+/// This many times its neighbours and it is dirt, no matter how it looks. One
+/// that seems to stop short of 17 kHz also has to be over in BRIEF seconds: a
+/// stylus thrown one way and straight back has a notch right there, while a tap
+/// on a guitar just takes longer.
+const TOWERS: f32 = 8.0;
+const BRIEF: f32 = 110e-6;
 /// Time constants of the RIAA playback curve, in seconds.
 const RIAA: [f64; 3] = [3180e-6, 318e-6, 75e-6];
 /// Hits looked for, as (when, how wide, how tall) bumps in seconds from the
@@ -627,6 +652,10 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
             0.0
         }
     };
+    let stands = limit * 10f32.powf(prm.isolation_db / 20.0);
+    if stands < TOWERS * around && jump(at) > BOTH_JUMP && others.as_ref().is_some_and(|m| alike(&alone[at - rise..], &m[at - rise..], 2 * rise) > IN_STEP) {
+        return None;
+    }
     let busy = around > BUSY * sigma;
     let one_wall = if !busy { 0.5 } else if row { 0.25 } else { 0.35 };
     if row && (others.is_none() || jump(at) > one_wall) {
@@ -688,7 +717,12 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
                 // next to certain dirt about as big, it need not be bright itself
                 let top = hit.iter().fold(0.0f64, |m, v| m.max(v.abs())) as f32;
                 let dirt = company > 0.5 * top && found.len() == 1 && treble_db > DULLEST_DB && jump(at) <= 0.35;
-                if prm.treble && treble_db < STOPS_DB && !dull && !dirt {
+                let lone = found.len() == 1 && longest as f32 <= BRIEF * prm.rate as f32 && stands > TOWERS * around && jump(at) <= BOTH_JUMP;
+                if prm.treble && treble_db < STOPS_DB && !dull && !dirt && !lone {
+                    break;
+                }
+                let bar = RARE_BAR + RARE_PER_DB * (20.0 * top.max(1e-9).log10() - RARE_FROM_DB);
+                if stands < bar * sigma && company <= 0.5 * top {
                     break;
                 }
                 return Some(Found { click: take_out(x, from + first, &hit, hits), treble_db });
@@ -700,6 +734,12 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
         }
     }
     None
+}
+
+/// How much two channels go the same way over the first `n` samples, -1 to 1.
+fn alike(a: &[f32], b: &[f32], n: usize) -> f64 {
+    let dot = |x: &[f32], y: &[f32]| x.iter().zip(y).take(n).map(|(x, y)| *x as f64 * *y as f64).sum::<f64>();
+    dot(a, b) / (dot(a, a) * dot(b, b)).sqrt().max(1e-30)
 }
 
 /// Several hits as one: where it starts and its samples.
@@ -735,7 +775,7 @@ fn spectrum(hit: &[f64], rate: u32) -> (f64, bool) {
         10.0 * (sum / (n + 1) as f64).max(1e-30).log10()
     };
     let mid = level(7500.0, 13000.0);
-    (level(17000.0, 20500.0) - mid, mid < level(1000.0, 5000.0) - 3.0)
+    (level(PAST.0, PAST.1) - mid, mid < level(1000.0, 5000.0) - 3.0)
 }
 
 /// Plays a hit through the preamp, which makes it the click, and takes that out
@@ -819,14 +859,18 @@ mod tests {
     /// A stylus hitting dirt, `wide` seconds across, as it comes out of the
     /// preamp: a slope up to the hit, the hit, a dip after it, then RIAA.
     fn click(size: f32, wide: f64, rate: u32) -> Vec<f32> {
-        let fs = rate as f64;
         let bump = |t: f64, at: f64| (-0.5 * ((t - at) / wide).powi(2)).exp();
+        played(size, rate, |t| bump(t, 0.0) - 0.35 * bump(t, 2.5 * wide) - if (-220e-6..-2.0 * wide).contains(&t) { 0.07 } else { 0.0 })
+    }
+
+    /// What the preamp makes of a hit, given as its height over time in seconds.
+    fn played(size: f32, rate: u32, hit: impl Fn(f64) -> f64) -> Vec<f32> {
+        let fs = rate as f64;
         let [a, z, b] = RIAA.map(|t| (-1.0 / (t * fs)).exp());
         let (mut x1, mut y1, mut y2) = (0.0, 0.0, 0.0);
         let v: Vec<f64> = (0..rate as usize / 50)
             .map(|i| {
-                let t = i as f64 / fs - 400e-6;
-                let x = bump(t, 0.0) - 0.35 * bump(t, 2.5 * wide) - if (-220e-6..-2.0 * wide).contains(&t) { 0.07 } else { 0.0 };
+                let x = hit(i as f64 / fs - 400e-6);
                 let y = x - z * x1 + (a + b) * y1 - a * b * y2;
                 (x1, y1, y2) = (x, y, y1);
                 y
@@ -1032,5 +1076,89 @@ mod tests {
         assert!(found[0].len() >= 8, "{}", found[0].len());
         assert!(two[0] == two[1], "the channels came apart");
         assert!(one[0] == two[0]);
+    }
+
+    /// The beater of a kick drum is as short and as lonely as a click, but it is
+    /// in the middle.
+    #[test]
+    fn a_kick_drum_keeps_its_beater() {
+        let n = RATE as usize * 6;
+        let clean = quiet_music(n, RATE);
+        let at: Vec<usize> = (1..28).map(|k| k * 10007).collect();
+        let with = |sizes: [f32; 2]| {
+            let mut x = clean.to_vec();
+            for a in &at {
+                for (x, size) in x.iter_mut().zip(sizes) {
+                    add(x, *a, &click(size, 16e-6, RATE));
+                    // the pick of a string right after it, so it does not tower
+                    add(x, *a + 900, &click(size * 0.3, 25e-6, RATE));
+                    add(x, *a + 1000, &click(-size * 0.3, 25e-6, RATE));
+                    add(x, *a + 1100, &click(size * 0.3, 25e-6, RATE));
+                }
+            }
+            x
+        };
+        let changed = |sizes: [f32; 2]| {
+            let dirty = with(sizes);
+            let mut x = dirty.clone();
+            process(&mut x, 0, &params());
+            at.iter().filter(|a| off(&x[0], &dirty[0], **a) > 1e-5).count()
+        };
+        let (both, one, opposite) = (changed([0.05, 0.045]), changed([0.05, 0.0]), changed([0.05, -0.045]));
+        assert!(both <= 1, "{both} of {} beaters touched", at.len());
+        assert!(one >= 24, "{one} clicks in one wall found");
+        assert!(opposite >= 24, "{opposite} clicks that lift the stylus found");
+    }
+
+    /// Fuzz that never lets up throws up something like a click several times a
+    /// second. Taken for one, it is always a loud one.
+    #[test]
+    fn a_wall_of_guitars_is_not_full_of_clicks() {
+        let n = RATE as usize * 20;
+        let mut seed = 11;
+        let mut wall = |lean: f32| {
+            let (mut a, mut b, mut lp, mut slow) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            (0..n)
+                .map(|_| {
+                    // a few hits, not a hiss: most samples are small, some are not
+                    slow += 0.02 * (noise(&mut seed) - slow);
+                    let e = noise(&mut seed) * (0.4 + 12.0 * slow.abs()) * (1.0 + 2.0 * noise(&mut seed).abs());
+                    let y = e + 1.5 * a - 0.75 * b;
+                    (a, b) = (y, a);
+                    lp += 0.5 * (y - lp);
+                    lp * lean
+                })
+                .collect::<Vec<f32>>()
+        };
+        let mut loud = vec![wall(0.12), wall(0.1)];
+        let quiet: Vec<Vec<f32>> = loud.iter().map(|c| c.iter().map(|v| v * 0.01).collect()).collect();
+        let clean = loud.clone();
+        let found = process(&mut loud, 0, &TickParams { isolation_db: 3.0, ..params() }).iter().map(|c| c.len()).sum::<usize>();
+        assert!(found <= 10, "{found} in 20 seconds");
+        // real ones in there are still found, and small ones where it is quiet
+        for (bed, size) in [(&clean, 0.8f32), (&quiet, 0.004)] {
+            let mut x = bed.clone();
+            let at: Vec<usize> = (1..90).map(|k| k * 10007).collect();
+            at.iter().for_each(|a| add(&mut x[0], *a, &click(size, 16e-6, RATE)));
+            let hits = process(&mut x, 0, &TickParams { isolation_db: 3.0, ..params() }).remove(0);
+            let n = at.iter().filter(|a| hits.iter().any(|h| h.pos.abs_diff(**a) < 60)).count();
+            assert!(n * 10 >= at.len() * 7, "{n} of {} at {size}", at.len());
+        }
+    }
+
+    /// The stylus thrown one way and straight back has a notch right where the
+    /// treble of a click is looked for. Still a tick, when it towers like this.
+    #[test]
+    fn a_tick_that_only_looks_dull_goes_too() {
+        let clean = quiet_music(RATE as usize * 6, RATE);
+        let at: Vec<usize> = (1..28).map(|k| k * 10007).collect();
+        let bump = |t: f64| (-0.5 * (t / 16e-6).powi(2)).exp();
+        let tick = played(0.2, RATE, |t| bump(t) - bump(t - 56e-6));
+        let mut x = clean.to_vec();
+        at.iter().for_each(|a| add(&mut x[0], *a, &tick));
+        let dirty = x.clone();
+        process(&mut x, 0, &TickParams { treble: true, ..params() });
+        let gone = at.iter().filter(|a| off(&x[0], &clean[0], **a) < 0.1 * off(&dirty[0], &clean[0], **a)).count();
+        assert!(gone >= 24, "{gone} of {}", at.len());
     }
 }

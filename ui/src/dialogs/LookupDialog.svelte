@@ -1,7 +1,7 @@
 <script lang="ts">
   // Tracklist lookup on MusicBrainz. Network is used only when Search is pressed.
   import { api, type Release, type ReleaseHit } from '../lib/api';
-  import { ui, run, fail } from '../lib/store.svelte';
+  import { ui, run } from '../lib/store.svelte';
   import { time } from '../lib/format';
 
   const album = ui.view!.project.album;
@@ -10,19 +10,25 @@
   let hits = $state<ReleaseHit[]>([]);
   let release = $state<Release | null>(null);
   let busy = $state(false);
+  let slow = $state(false);
+  let problem = $state('');
   let snap = $state(true);
   const back = ui.dialogData?.fromExport ? 'export' : null;
 
+  // a busy MusicBrainz is asked again for some 15 seconds before it gives up
+  async function ask<T>(what: () => Promise<T>): Promise<T | null> {
+    [busy, slow, problem] = [true, false, ''];
+    const t = setTimeout(() => (slow = true), 3000);
+    try { return await what(); } catch (e) { problem = String(e); return null; } finally { clearTimeout(t); busy = false; }
+  }
   async function search() {
-    busy = true;
+    if (busy) return;
     release = null;
-    try { hits = await api.lookupSearch(artist, title); } catch (e) { fail(e); }
-    busy = false;
+    hits = (await ask(() => api.lookupSearch(artist, title))) ?? hits;
   }
   async function pick(id: string) {
-    busy = true;
-    try { release = await api.lookupRelease(id); } catch (e) { fail(e); }
-    busy = false;
+    if (busy) return;
+    release = await ask(() => api.lookupRelease(id));
   }
   async function apply() {
     if (!release) return;
@@ -58,9 +64,10 @@
             <span class="muted small">{h.date} {h.country} {h.format} {h.tracks ? `${h.tracks} tracks` : ''}</span>
           </button>
         {/each}
-        {#if !hits.length && !busy}<p class="muted small">Search by artist and album. Vinyl releases are listed first.</p>{/if}
+        {#if !hits.length && !busy && !problem}<p class="muted small">Search by artist and album. Vinyl releases are listed first.</p>{/if}
       {/if}
-      {#if busy}<p class="muted small">Asking MusicBrainz...</p>{/if}
+      {#if busy}<p class="muted small">{slow ? 'MusicBrainz is busy. Waiting a few seconds and asking again...' : 'Asking MusicBrainz...'}</p>{/if}
+      {#if problem}<p class="small problem">{problem}</p>{/if}
     </div>
     <footer>
       <button onclick={() => { ui.dialogData = null; ui.dialog = back as any; }}>Cancel</button>
@@ -70,5 +77,6 @@
 </div>
 
 <style>
+  .problem { color: var(--attention); }
   .hit { display: flex; gap: 10px; text-align: left; width: 100%; background: var(--bg); }
 </style>

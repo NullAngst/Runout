@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026.12.25 - v1.6.0 - Tags on import, and loud music left alone
+
+* Import files uses the tags. Songs with a title or a track number come in as tracks, in track order, with their titles, numbers, artist, album, year and genre, the same as Import folder. A complete capture takes the artist and album from its tags. Only empty fields get filled in, so what you typed stays. `runout process` with single files does it too
+* A track by somebody else keeps its artist. On export, every track used to get the artist most of the album has, which was wrong for guests and compilations
+* Part of an album no longer says track 9 of 2. The total is at least the highest number
+* A WAV with half of its tags in one format and half in another is read in full
+* The folder dialog says what it found in the tags before you import
+* Tracklist lookup waits when MusicBrainz is busy. It answers one request per second and address, and says 503 to everything past that or when its servers are full. Runout keeps its requests apart now, asks again after 2, 4 and 8 seconds, and if that does not help, the dialog says what is going on
+* Match to this record measures every file of an import, not only the first. One song could set the whole record wrong: one that leans to the left shifted the balance of all of them, and one that opens on a synth turned Decrackle on for the album. The button does the same for songs from a folder
+* Denoise is not taught an intro or a fade anymore. A quiet opening, or applause fading out, could pass for bare groove, and then Denoise took that out of every song. Bare groove holds still, so that is checked now
+* Decrackle does not turn itself on for synths. Edges only count as crackle when the other channel does not have them
+* Declick leaves loud music alone. Distorted guitars throw up something that passes for a loud click several times a second. Real clicks get rarer the louder they are, so the louder one is, the further it has to stand out. In loud passages it repairs a third to four fifths less than it did, and still finds the real ones at the same rate, the densest guitars aside
+* Declick leaves the beater of a kick drum alone. It is as short as a click, but it sits in the middle, so both channels jump at once and the same way
+* Declick finds sharp ticks it took for music. A stylus thrown one way and straight back has a gap right around 17 kHz, where Only what goes past 17 kHz looks
+* Only what goes past 17 kHz works the same for 44.1 kHz captures, which are often already on their way down at 19 kHz
+* The price: in a solid wall of distorted guitars, Declick misses a few more quiet clicks. At -24 dBFS it gets six in ten there, down from seven in ten. The guitars cover most of those
+* A project from 1.5.0 comes out a little different when you export it again, unless Stand out by is at 0. If you made one from a folder of songs, press Match to this record in it again
+
 ## 2026.12.24 - v1.5.0 - Declick for quiet passages
 
 * Declick finds softer clicks. It looks for what a stylus does when it hits dirt, a jump of some 60 microseconds, played through the RIAA curve of the phono preamp. That shape stands out where a single sample does not, so small ticks in quiet songs go now

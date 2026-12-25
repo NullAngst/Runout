@@ -731,8 +731,9 @@ pub fn read_tags(path: &Path) -> FileTags {
     use lofty::prelude::*;
     use lofty::tag::ItemKey;
     let Ok(f) = lofty::read_from_path(path) else { return FileTags::default() };
-    let Some(t) = f.primary_tag().or_else(|| f.first_tag()) else { return FileTags::default() };
-    let s = |k: ItemKey| t.get_string(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    // a WAV can carry two kinds of tags with half of it in each
+    let tags = || f.primary_tag().into_iter().chain(f.tags());
+    let s = |k: ItemKey| tags().find_map(|t| t.get_string(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()));
     FileTags {
         title: s(ItemKey::TrackTitle),
         artist: s(ItemKey::TrackArtist),
@@ -740,8 +741,8 @@ pub fn read_tags(path: &Path) -> FileTags {
         album_artist: s(ItemKey::AlbumArtist),
         year: s(ItemKey::Year).or_else(|| s(ItemKey::RecordingDate)).map(|y| y.chars().take(4).collect()),
         genre: s(ItemKey::Genre),
-        track: t.track(),
-        disc: t.disk(),
+        track: tags().find_map(|t| t.track()).filter(|n| *n > 0),
+        disc: tags().find_map(|t| t.disk()).filter(|n| *n > 0),
     }
 }
 
@@ -768,18 +769,7 @@ pub fn plan_folder_import(dir: &Path) -> Result<Vec<ImportItem>> {
             .filter(|p| p.is_file() && is_audio(p) && !is_hidden(p))
             .collect();
         files.sort_by(|a, b| natural_cmp(&a.file_name().unwrap_or_default().to_string_lossy(), &b.file_name().unwrap_or_default().to_string_lossy()));
-        for p in files {
-            let tags = read_tags(&p);
-            let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            items.push(ImportItem {
-                path: p.to_string_lossy().to_string(),
-                name,
-                disc: tags.disc.unwrap_or(folder_disc.max(1)),
-                track: tags.track,
-                tags,
-                raw: true,
-            });
-        }
+        items.extend(files.iter().map(|p| crate::import_tags::item(p, folder_disc)));
     }
     sort_import(&mut items);
     Ok(items)
