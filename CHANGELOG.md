@@ -8,7 +8,9 @@
 * New: Only what goes past 17 kHz, on the Declick card. Dirt gives a click all the way up, a clap or a guitar pick stops where the recording does. With it on, Declick leaves the claps alone and can go after softer clicks. Match to this record turns it on when the clicks on your record do get that far, so a cartridge that rolls off sooner is safe
 * Big pops go. When the stylus got thrown, the repair gave up and left the pop in, and those are the loudest clicks on a record
 * Declick takes less of the music. The tail of a click is worked out from the hit now instead of guessed, so it no longer takes some bass along. A drum or a clap that hits both channels at once has a lot more to prove before it counts as a click
-* Declick does the same at every sample rate. At 96 and 192 kHz it is faster too
+* When a click in one channel leaks a small copy into the other, that one goes too
+* Declick does the same at every sample rate
+* The price: Declick thinks harder now, so an export at 48 kHz takes two to three times as long. An 18 minute side takes about 3 minutes on two cores
 * The report no longer calls music a noise floor when the bare groove in the file has a lot of rumble. It compares with what the groove itself plays at, cleaned the same way
 * These changes are for Declick with Stand out by above 0, which is what new vinyl projects get. A project from 1.4.0 comes out a little different when you export it again. With Stand out by at 0, nothing changed
 

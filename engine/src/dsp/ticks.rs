@@ -56,6 +56,8 @@ const BUSY: f32 = 5.2;
 /// goes all the way, dB.
 const STOPS_DB: f64 = -20.0;
 const FULL_DB: f64 = -12.0;
+/// As little as a hit next to certain dirt may have.
+const DULLEST_DB: f64 = -30.0;
 /// How tall plain noise gets within a few milliseconds.
 const NOISE_PEAKS: f32 = 3.6;
 /// Time constants of the RIAA playback curve, in seconds.
@@ -278,11 +280,15 @@ fn one_channel(x: &mut [f32], other: Option<&Vec<f32>>, abs0: i64, prm: &TickPar
                 if l[i] <= k * fr.sigma[*view] || l[i.saturating_sub(side)..(i + side).min(n)].iter().any(|o| *o > l[i]) {
                     continue;
                 }
-                let around = neighbours(l, i, prm);
-                if l[i] < need * around {
-                    continue;
-                }
-                let Some(f) = heal(x, other, fr, &hits, *view, i, l[i] / need, around, prm) else { continue };
+                let (strict, among) = neighbours(l, i, prm);
+                // one of several in a row, like a scratch, has to be in one wall
+                // and right next to certain dirt it need not be bright itself
+                let company = prm.treble && out.iter().any(|f| f.treble_db > FULL_DB && f.click.pos.abs_diff(i) < prm.rate as usize * 20 / 1000);
+                let found = [(strict, false), (among, true)]
+                    .into_iter()
+                    .filter(|(around, _)| l[i] >= need * around)
+                    .find_map(|(around, row)| heal(x, other, fr, &hits, *view, i, l[i] / need, around, row, company, prm));
+                let Some(f) = found else { continue };
                 let c = f.click;
                 // the click is not evidence against its neighbours any more
                 let (mut a, b) = (c.pos.saturating_sub(p + 2 * side), (c.pos + c.len + p + LAGS).min(n));
@@ -564,13 +570,12 @@ fn fill(x: &[f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, a: usize, 
 }
 
 /// How tall the neighbours of i are, 30 ms either side. Not the tallest one,
-/// since clicks come in groups.
-fn neighbours(look: &[f32], i: usize, prm: &TickParams) -> f32 {
+/// since clicks come in groups: the third counts, and further down where a
+/// scratch is allowed for.
+fn neighbours(look: &[f32], i: usize, prm: &TickParams) -> (f32, f32) {
     let rate = prm.rate;
-    let peers = if prm.treble { PEERS_TREBLE } else { PEERS };
     let (slot, gap, reach) = (rate as usize / 2000, rate as usize * 3 / 2000, rate as usize * 3 / 100);
     let mut top = [0.0f32; PEERS_TREBLE];
-    let top = &mut top[..peers];
     for (a, b) in [(i.saturating_sub(reach), i.saturating_sub(gap)), ((i + gap).min(look.len()), (i + reach).min(look.len()))] {
         for v in look[a..b].chunks(slot.max(1)) {
             let m = v.iter().fold(0.0f32, |m, v| m.max(*v));
@@ -580,7 +585,7 @@ fn neighbours(look: &[f32], i: usize, prm: &TickParams) -> f32 {
             }
         }
     }
-    top[peers - 1]
+    (top[PEERS - 1], top[if prm.treble { PEERS_TREBLE } else { PEERS } - 1])
 }
 
 /// The longer the stretch to rebuild, the more it has to stand out: past a
@@ -598,7 +603,7 @@ fn proof(len: usize, rate: u32) -> f32 {
 /// within a millisecond or so are taken out one after the other and judged
 /// together.
 #[allow(clippy::too_many_arguments)]
-fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: usize, i: usize, limit: f32, around: f32, prm: &TickParams) -> Option<Found> {
+fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: usize, i: usize, limit: f32, around: f32, row: bool, company: bool, prm: &TickParams) -> Option<Found> {
     let p = prm.order;
     let near = prm.rate as usize * 3 / 2000;
     let rise = hits.rise;
@@ -621,16 +626,20 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
             0.0
         }
     };
+    let busy = around > BUSY * sigma;
+    let one_wall = if !busy { 0.5 } else if row { 0.25 } else { 0.35 };
+    if row && (others.is_none() || jump(at) > one_wall) {
+        return None;
+    }
     // dirt sits in one wall of the groove, so a jump in both channels in the
     // middle of busy music is likelier a drum. It has more to prove
-    let limit = if around > BUSY * sigma && jump(at) > 0.25 { limit / 2.0 } else { limit };
+    let limit = if busy && jump(at) > 0.25 { limit / 2.0 } else { limit };
     // the median, since the first part of a big pop may be in there
     let quiet: Vec<f64> = both[view][..at - rise].iter().map(|v| *v as f64).collect();
     let noise = (1.4826 * lpc::median_abs(&quiet)).max(sigma as f64 * 0.7).powi(2);
     // in a calm spot what is left may be plain noise. That is healed too
     let calm = if around < CALM * sigma { NOISE_PEAKS * sigma } else { 0.0 };
     for kinds in [&hits.kinds[..], &hits.kinds[..CRUMB_KINDS]] {
-        let busy = around > BUSY * sigma;
         let crumbs = if kinds.len() == hits.kinds.len() { 1 } else if busy { CRUMBS_BUSY } else { CRUMBS };
         let mut left = both[view].clone();
         let mut m = matched(&left, fr);
@@ -646,7 +655,7 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
                 break;
             }
             // crumbs lie in one wall. A row of hits in both is a drum or a clap
-            if crumbs > 1 && jump(spot) > if busy { 0.35 } else { 0.5 } {
+            if crumbs > 1 && jump(spot) > one_wall {
                 break;
             }
             let Some((start, hit)) = solve(&m, spot, &fr.hit, tall as f64, noise, kinds) else { break };
@@ -675,7 +684,8 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
             if longest <= prm.max_len && ordinary <= (1.5 * sigma).max(0.1 * limit) && around * proof <= limit && after * proof <= (0.5 * limit).max(calm) {
                 let (first, hit) = together(&found);
                 let (treble_db, dull) = spectrum(&hit, prm.rate);
-                if prm.treble && treble_db < STOPS_DB && !dull {
+                let dirt = company && found.len() == 1 && treble_db > DULLEST_DB && jump(at) <= 0.35;
+                if prm.treble && treble_db < STOPS_DB && !dull && !dirt {
                     break;
                 }
                 return Some(Found { click: take_out(x, from + first, &hit, hits), treble_db });
