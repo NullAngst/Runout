@@ -6,7 +6,7 @@ use crate::export::{self, ExportResult, Sources};
 use crate::ops;
 use crate::presets::{self, Preset};
 use crate::project::{self, Project, SourceKind};
-use crate::{auto, media, tune, Result};
+use crate::{album_match, auto, import_tags, media, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -41,16 +41,17 @@ fn match_record(p: &mut Project, sources: &Sources, log: &(dyn Fn(String) + Sync
         return Err(crate::Error::Project(format!("the {MATCH} preset is for vinyl, and this is set to {}", p.medium.preset.name)));
     }
     let raw: Vec<u64> = p.sources.iter().filter(|s| s.raw).map(|s| s.id).collect();
-    let Some(first) = raw.first() else { return Ok(()) };
-    for n in tune::match_project(p, *first, &tune::measure(&sources[first])) {
-        log(n);
+    let files: Vec<Arc<audio::SourceAudio>> = raw.iter().map(|sid| sources[sid].clone()).collect();
+    if files.is_empty() {
+        return Ok(());
     }
-    // the settings are the album's; the noise is each side's own
-    for sid in &raw[1..] {
-        let noise = auto::learn_noise(&sources[sid]);
-        if let Some(s) = p.source_mut(*sid) {
-            s.fx.noise = noise;
+    let found = album_match::measure(&files, &mut |i| {
+        if files.len() > 1 {
+            log(format!("Measuring {} of {}", i + 1, files.len()));
         }
+    });
+    for n in album_match::apply(p, &raw.into_iter().zip(found).collect::<Vec<_>>()) {
+        log(n);
     }
     Ok(())
 }
@@ -211,22 +212,30 @@ pub fn job_project(job: &[PathBuf], o: &JobOptions, preset: Option<&Preset>, log
         if let Some(pr) = preset {
             p.chain = presets::apply(&p.chain, pr);
         }
+        let mut tracks = Vec::new();
         for (n, f) in job.iter().enumerate() {
             log(format!("reading {}", f.display()));
+            let tags = project::read_tags(f);
             let a = Arc::new(audio::decode_file(f)?);
             let name = p.medium.preset.side_naming.name(n);
             let sid = ops::add_source(&mut p, &f.to_string_lossy(), SourceKind::File, true, &name, &a);
             ops::auto_new_source(&mut p, sid, &a);
             if !o.split {
-                ops::new_track(&mut p, sid, 0.0, a.duration());
+                tracks.push((ops::new_track(&mut p, sid, 0.0, a.duration()), tags));
                 ops::renumber(&mut p);
             } else {
+                // one of several sides: its title is not the release's
+                let title = tags.title.clone().filter(|_| job.len() == 1);
+                import_tags::to_release(&mut p, &project::FileTags { title, ..tags });
                 if p.split.mode == project::SplitMode::Absolute {
                     p.split.threshold_db = auto::auto_split_threshold(&a);
                 }
                 ops::split_source(&mut p, sid, &a);
             }
             sources.insert(sid, a);
+        }
+        for (id, tags) in &tracks {
+            import_tags::to_track(&mut p, *id, tags);
         }
         if let Some(pr) = preset {
             p.chain = presets::apply(&p.chain, pr);

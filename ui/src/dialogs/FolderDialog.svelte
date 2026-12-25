@@ -8,6 +8,15 @@
   let dragFrom = $state<number | null>(null);
   let asked = $state(false);
 
+  // what the files say about themselves, so it is clear what gets used
+  const usual = (k: 'artist' | 'album') => {
+    const n = new Map<string, number>();
+    for (const it of items) { const v = it.tags[k]; if (v) n.set(v, (n.get(v) ?? 0) + 1); }
+    return [...n].sort((a, b) => b[1] - a[1])[0]?.[0];
+  };
+  const titled = $derived(items.filter((it) => it.tags.title).length);
+  const tagged = $derived([usual('artist'), usual('album')].filter(Boolean).join(' - '));
+
   function setAll(raw: boolean) {
     for (const it of items) it.raw = raw;
     asked = true;
@@ -53,6 +62,7 @@
           <p class="muted small">You can change any single file below, and later from the track list.</p>
         </div>
       {/if}
+      <p class="small">{#if tagged || titled}From the tags: {tagged || 'no artist or album'}, {titled === items.length ? 'every title' : `${titled} of ${items.length} titles`}.{:else}No tags in these files: titles come from the file names.{/if}</p>
       <p class="muted small">Order: disc, then track tag, then file name. Drag to reorder.</p>
       <div class="list">
         {#each items as it, i (it.path)}

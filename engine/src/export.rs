@@ -3,7 +3,7 @@
 use crate::audio::{self, SourceAudio};
 use crate::dsp::loudness;
 use crate::project::{expand_home, ExportKind, Project, SourceKind, Track};
-use crate::render;
+use crate::{import_tags, render};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -411,7 +411,7 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
         let album_artist = if mixtape { "Various Artists".to_string() } else if p.album.album_artist.trim().is_empty() { p.album.artist.clone() } else { p.album.album_artist.clone() };
         let tags = TagSet {
             title: title.clone(),
-            artist: if mixtape { track_artist(p, t) } else if p.album.artist.trim().is_empty() { t.tags.artist.clone().unwrap_or_default() } else { p.album.artist.clone() },
+            artist: if mixtape { track_artist(p, t) } else if let Some(a) = import_tags::guest(p, &t.tags) { a } else if p.album.artist.trim().is_empty() { t.tags.artist.clone().unwrap_or_default() } else { p.album.artist.clone() },
             album: if mixtape {
                 if p.album.album.trim().is_empty() { p.name.clone() } else { p.album.album.clone() }
             } else if p.album.album.trim().is_empty() {

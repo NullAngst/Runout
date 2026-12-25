@@ -6,8 +6,9 @@ use runout_engine::audio::SourceAudio;
 use runout_engine::chain::{Chain, SourceFx};
 use runout_engine::dsp::loudness;
 use runout_engine::project::{Project, SourceKind};
-use runout_engine::{auto, batch, channel_balance, export, groove_noise, media, ops, render, rotation, tune};
+use runout_engine::{album_match, auto, batch, channel_balance, export, groove_noise, media, ops, render, rotation, tune};
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 const RATE: u32 = 24000;
 
@@ -140,6 +141,85 @@ fn bare_groove_between_songs_will_do() {
     assert!(s >= RATE as usize * 50 && e <= RATE as usize * 50 + 6000, "{s} to {e}");
     let n = auto::learn_noise(&a).unwrap();
     assert!((50.0..50.25).contains(&n.from_s));
+}
+
+/// The opening of a song: 40 dB under the music and gone again, over and over.
+/// And the end of one: applause that fades until the groove is louder.
+#[test]
+fn an_intro_and_a_fade_are_not_bare_groove() {
+    let song = play(&Record { sides: vec![side(90.0, 45.0, 1)], left_db: 0.0, noise: 0.0002, lead_in: 0.0 });
+    let mut rng = Rng(21);
+    let (len, rate) = (song.frames, RATE as f64);
+    let mut intro = song.read(0, len as i64);
+    let mut fade = intro.clone();
+    for i in 0..len {
+        let t = i as f64 / rate;
+        let scratch = if (t * 3.1).fract() < 0.4 { 0.012 } else { 0.003 };
+        let left = 90.0 - t;
+        for c in 0..2 {
+            let r = rng.next();
+            if t < 2.5 {
+                intro[c][i] = (scratch * r) as f32;
+            }
+            if left < 4.0 {
+                fade[c][i] = (0.1 * 10f64.powf(-(4.0 - left) * 0.65) * r) as f32 + 0.0002 * rng.next() as f32;
+            }
+        }
+    }
+    let n = auto::learn_noise(&SourceAudio::from_planar(RATE, 24, &intro));
+    assert!(n.is_none(), "learned the intro: {:?}", n.map(|n| (n.from_s, n.to_s, n.level_above(300.0))));
+    // near the end the fade is over, and that much of it will do
+    let n = auto::learn_noise(&SourceAudio::from_planar(RATE, 24, &fade));
+    let l = n.map(|n| n.level_above(300.0));
+    assert!(l.is_none_or(|l| l < -72.0), "learned the applause at {l:?} dBFS");
+}
+
+/// A synth in the middle has edges as sharp as dirt, and more of them.
+#[test]
+fn a_synth_is_not_crackle() {
+    let song = play(&Record { sides: vec![side(60.0, 45.0, 1)], left_db: 0.0, noise: 0.0002, lead_in: 0.0 }).read(0, 60 * RATE as i64);
+    let tick = |x: &mut Vec<f32>, at: usize| {
+        for (i, v) in [0.02f32, -0.05, 0.03, -0.01].iter().enumerate() {
+            x[at + i] += v;
+        }
+    };
+    let (mut synth, mut dirt) = (song.clone(), song);
+    let mut rng = Rng(4);
+    for k in 0..60 * 60 {
+        let at = k * RATE as usize / 60 + 50;
+        synth.iter_mut().for_each(|x| tick(x, at));
+        tick(&mut dirt[k % 2], at + (150.0 * rng.next().abs()) as usize);
+        tick(&mut dirt[(k + 1) % 2], at + 200 + (150.0 * rng.next().abs()) as usize);
+    }
+    assert!(tune::is_crackly(&SourceAudio::from_planar(RATE, 24, &dirt)), "dirt in both walls all the time is crackle");
+    assert!(!tune::is_crackly(&SourceAudio::from_planar(RATE, 24, &synth)), "a synth in both channels is not");
+}
+
+/// One song leans to the left and has no groove to measure. The other three are
+/// centered, and one of them has a lead-in.
+#[test]
+fn one_song_does_not_speak_for_the_record() {
+    let song = |left_db, lead_in| Arc::new(play(&Record { sides: vec![side(65.0, 45.0, 1)], left_db, noise: 0.001, lead_in }));
+    let files = [song(1.5, 0.0), song(0.0, 0.0), song(0.05, 3.0), song(-0.05, 0.0)];
+    let mut told = Vec::new();
+    let found = album_match::measure(&files, &mut |i| told.push(i));
+    assert_eq!(told, [0, 1, 2, 3]);
+
+    let mut alone = Project::default();
+    let id = ops::add_source(&mut alone, "a", SourceKind::Folder, true, "a", &files[0]);
+    tune::match_project(&mut alone, id, &found[0]);
+    assert!(alone.chain.channel.balance_db > 1.0 && !alone.chain.denoise.enabled, "that song by itself says something else");
+
+    let mut p = Project::default();
+    let ids: Vec<u64> = files.iter().map(|a| ops::add_source(&mut p, "x", SourceKind::Folder, true, "x", a)).collect();
+    let notes = album_match::apply(&mut p, &ids.iter().copied().zip(found).collect::<Vec<_>>()).join("\n");
+    assert_eq!(p.chain.channel.balance_db, 0.0, "{notes}");
+    assert!(p.chain.denoise.enabled, "the third one has bare groove: {notes}");
+    assert!(notes.contains("all 4 files"), "{notes}");
+    for id in ids {
+        let n = p.source(id).unwrap().fx.noise.clone().expect("the groove is the same all over the record");
+        assert!((n.level_above(300.0) + 67.8).abs() < 1.0);
+    }
 }
 
 #[test]

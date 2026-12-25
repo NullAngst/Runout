@@ -9,6 +9,7 @@ use crate::dsp::{declick, denoise::NoiseProfile, ticks};
 use crate::media::{Family, SideNaming};
 use crate::project::Project;
 use crate::rotation::{self, Rotation};
+use crate::groove_noise::Levels;
 use crate::{auto, groove_noise};
 
 /// Edges per second and channel in the quietest music above which a record
@@ -26,63 +27,87 @@ pub struct Found {
     pub noise: Option<NoiseProfile>,
     pub hum_hz: Option<f32>,
     pub clip_db: Option<f32>,
-    /// Sharp edges per second in the quietest music, one channel.
+    /// Sharp edges per second in the calmest music that are in one channel only.
     pub edges: f32,
-    /// Do clicks on this side reach past 17 kHz?
-    pub treble: bool,
+    /// Clicks in the quietest music, and how many of those reach past 17 kHz.
+    pub clicks: (usize, usize),
+}
+
+impl Found {
+    pub fn treble(&self) -> bool {
+        reach_past_17k(self.clicks)
+    }
 }
 
 pub fn measure(a: &SourceAudio) -> Found {
+    let levels = groove_noise::levels(a);
     Found {
         noise: auto::learn_noise(a),
         rotation: rotation::measure(a),
         bass: channel_balance::from_bass(a),
         hum_hz: auto::detect_hum(a),
         clip_db: auto::detect_clipping(a),
-        edges: edges(a),
-        treble: clicks_have_treble(a),
+        edges: edges(a, &levels),
+        clicks: clicks(a, &levels),
     }
 }
 
 /// Sharp edges per second. Counted where the music is quietest, since that is
-/// where dirt can be told from guitars.
-fn edges(a: &SourceAudio) -> f32 {
+/// where dirt can be told from guitars, and only what the other channel does not
+/// have: dirt sits in one wall, a synth is in both. A record that crackles does
+/// so everywhere, so the calmest of those spots decide.
+fn edges(a: &SourceAudio, levels: &Levels) -> f32 {
     let rate = a.rate as usize;
-    let spots = groove_noise::levels(a).quiet_music(rate * 5, 3);
-    if spots.is_empty() {
-        return 0.0;
-    }
+    let len = rate * 5;
     let order = (rate / 2000).clamp(16, 48);
-    let n: usize = spots
+    let near = rate * 3 / 10000;
+    let mut counts: Vec<usize> = levels
+        .quiet_music(len, 5)
         .iter()
         .map(|s| {
-            let mut x = a.read_channel(0, *s as i64, (s + rate * 5) as i64);
-            declick::process(&mut x, *s as i64, &declick::ClickParams { threshold_db: 13.0, max_len: rate / 1000, order, passes: 1 }).len()
+            let mut x = a.read(*s as i64, (s + len) as i64);
+            // a mono file with two channels cannot tell
+            x.dedup();
+            let mut at = x.iter_mut().map(|x| -> Vec<usize> {
+                declick::process(x, *s as i64, &declick::ClickParams { threshold_db: 13.0, max_len: rate / 1000, order, passes: 1 }).iter().map(|c| c.pos).collect()
+            });
+            let first = at.next().unwrap_or_default();
+            let other = at.next().unwrap_or_default();
+            first.iter().filter(|p| !other.iter().any(|q| q.abs_diff(**p) <= near)).count()
         })
-        .sum();
-    n as f32 / (spots.len() * 5) as f32
+        .collect();
+    counts.sort_unstable();
+    counts.get(counts.len() / 4).map(|n| *n as f32 / 5.0).unwrap_or(0.0)
 }
 
-/// Do clicks reach past 17 kHz here? They do with a decent cartridge, and then
-/// anything that stops short of that was on the recording. Told from the clicks
-/// in the quietest music.
-pub fn clicks_have_treble(a: &SourceAudio) -> bool {
-    const ENOUGH: usize = 20;
+/// Clicks in the quietest music, and how many of those reach past 17 kHz.
+fn clicks(a: &SourceAudio, levels: &Levels) -> (usize, usize) {
     let rate = a.rate as usize;
     let order = (rate / 2000).clamp(16, 48);
     let len = rate * 5;
     let (mut found, mut past) = (0, 0);
-    for s in groove_noise::levels(a).quiet_music(len, 8) {
+    for s in levels.quiet_music(len, 8) {
         let x = a.read(s as i64, (s + len) as i64);
         let n = ticks::past_17k(&x, s as i64, &ticks::TickParams { threshold_db: 11.0, max_len: rate / 500, order, isolation_db: 4.0, treble: false, rate: a.rate });
         found += n.0;
         past += n.1;
     }
-    found >= ENOUGH && past * 5 >= found * 2
+    (found, past)
+}
+
+/// Do clicks reach past 17 kHz here? They do with a decent cartridge, and then
+/// anything that stops short of that was on the recording.
+fn reach_past_17k((n, past): (usize, usize)) -> bool {
+    const ENOUGH: usize = 20;
+    n >= ENOUGH && past * 5 >= n * 2
+}
+
+pub fn clicks_have_treble(a: &SourceAudio) -> bool {
+    reach_past_17k(clicks(a, &groove_noise::levels(a)))
 }
 
 pub fn is_crackly(a: &SourceAudio) -> bool {
-    edges(a) > CRACKLY
+    edges(a, &groove_noise::levels(a)) > CRACKLY
 }
 
 /// Spare the music, unless the record crackles all the time: then clicks do
@@ -134,14 +159,14 @@ pub fn apply(chain: &mut Chain, noise: &mut Option<NoiseProfile>, f: &Found) -> 
     let mut notes = Vec::new();
 
     let crackly = f.edges > CRACKLY;
-    set_declick(chain, crackly, f.treble);
+    set_declick(chain, crackly, f.treble());
     set_decrackle(chain, crackly);
     if crackly {
         notes.push("Crackly all the way through: Decrackle is on.".into());
     } else {
         notes.push("Clicks here and there, no steady crackle: Declick spares the music, Decrackle is off.".into());
     }
-    if f.treble {
+    if f.treble() {
         notes.push("Clicks on it reach past 17 kHz, so Declick leaves alone what does not: that was on the recording.".into());
     }
 
@@ -192,7 +217,7 @@ pub fn rpm_name(v: f32) -> String {
 }
 
 /// What the platter did, against the speed the project says.
-fn rotation_notes(r: &Rotation, project_rpm: f32) -> Vec<String> {
+pub(crate) fn rotation_notes(r: &Rotation, project_rpm: f32) -> Vec<String> {
     let mut v = Vec::new();
     v.push(if r.err_pct.abs() < 0.1 {
         format!("The platter ran at {:.2} rpm: right on speed.", r.rpm)
