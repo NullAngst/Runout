@@ -4,6 +4,7 @@
 
 * Import files uses the tags. Songs with a title or a track number come in as tracks, in track order, with their titles, numbers, artist, album, year and genre, the same as Import folder. A complete capture takes the artist and album from its tags. Only empty fields get filled in, so what you typed stays. `runout process` with single files does it too
 * A track by somebody else keeps its artist. On export, every track used to get the artist most of the album has, which was wrong for guests and compilations
+* Part of an album no longer says track 9 of 2. The total is at least the highest number
 * A WAV with half of its tags in one format and half in another is read in full
 * The folder dialog says what it found in the tags before you import
 * Tracklist lookup waits when MusicBrainz is busy. It answers one request per second and address, and says 503 to everything past that or when its servers are full. Runout keeps its requests apart now, asks again after 2, 4 and 8 seconds, and if that does not help, the dialog says what is going on

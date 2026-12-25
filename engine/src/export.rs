@@ -423,7 +423,11 @@ pub fn export(p: &mut Project, project_dir: &Path, sources: &Sources, progress: 
             year: if p.album.year.trim().is_empty() { t.tags.year.clone().unwrap_or_default() } else { p.album.year.clone() },
             genre: if p.album.genre.trim().is_empty() { t.tags.genre.clone().unwrap_or_default() } else { p.album.genre.clone() },
             track: t.number,
-            track_total: Some(order.iter().filter(|x| x.disc.unwrap_or(1) == t.disc.unwrap_or(1)).count() as u32),
+            track_total: {
+                // part of an album still has the numbers of the whole
+                let disc: Vec<u32> = order.iter().filter(|x| x.disc.unwrap_or(1) == t.disc.unwrap_or(1)).map(|x| x.number.unwrap_or(0)).collect();
+                disc.iter().copied().max().max(Some(disc.len() as u32))
+            },
             disc: t.disc,
         };
         let keep = if srcmeta.kind == SourceKind::Folder { Some(p.resolve(project_dir, &srcmeta.path)) } else { None };

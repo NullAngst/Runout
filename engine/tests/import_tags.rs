@@ -128,6 +128,10 @@ fn exported_songs_keep_number_title_and_guest() {
     let got: Vec<_> = tags.iter().map(|t| (t.track.unwrap(), t.title.as_deref().unwrap(), t.artist.as_deref().unwrap(), t.album_artist.as_deref().unwrap())).collect();
     assert_eq!(got, [(2, "Second", "The Band", "The Band"), (3, "Third", "The Band & A Guest", "The Band")]);
 
+    // two songs, but they are number 2 and 3
+    let total = lofty::read_from_path(&out[0]).unwrap().primary_tag().unwrap().track_total();
+    assert_eq!(total, Some(3));
+
     // an artist typed for the album goes on every track but the guest's
     p.album.artist = "The Band (UK)".into();
     let t = p.tracks.iter().map(|t| import_tags::guest(&p, &t.tags)).collect::<Vec<_>>();
