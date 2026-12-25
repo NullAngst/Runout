@@ -204,6 +204,10 @@ fn one_song_does_not_speak_for_the_record() {
     let mut told = Vec::new();
     let found = album_match::measure(&files, &mut |i| told.push(i));
     assert_eq!(told, [0, 1, 2, 3]);
+    // where the others have no bass to go by, the first is still only one song
+    let no_bass = |f: &tune::Found| tune::Found { rotation: None, bass: None, noise: None, hum_hz: None, clip_db: None, edges: f.edges, clicks: f.clicks };
+    let (b, c) = (no_bass(&found[1]), no_bass(&found[2]));
+    assert!(album_match::together(&[&found[0], &b, &c]).bass.is_none());
 
     let mut alone = Project::default();
     let id = ops::add_source(&mut alone, "a", SourceKind::Folder, true, "a", &files[0]);

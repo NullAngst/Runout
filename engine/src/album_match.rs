@@ -36,7 +36,11 @@ fn middle(mut v: Vec<f32>) -> Option<f32> {
 
 /// What the files say together.
 pub fn together(found: &[&Found]) -> Found {
-    let bass: Vec<&Bass> = found.iter().filter_map(|f| f.bass.as_ref()).collect();
+    let mut bass: Vec<&Bass> = found.iter().filter_map(|f| f.bass.as_ref()).collect();
+    if bass.len() * 2 < found.len() {
+        // the few that have their bass in the middle do not speak for the rest
+        bass.clear();
+    }
     let bass = middle(bass.iter().map(|b| b.left_db).collect()).zip(middle(bass.iter().map(|b| b.side_db).collect())).map(|(left_db, side_db)| Bass { left_db, side_db });
     let mut turns: Vec<&Rotation> = found.iter().filter_map(|f| f.rotation.as_ref()).collect();
     turns.sort_by(|a, b| a.rpm.total_cmp(&b.rpm));
