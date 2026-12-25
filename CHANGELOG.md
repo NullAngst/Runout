@@ -4,6 +4,8 @@
 
 * Declick finds softer clicks. It looks for what a stylus does when it hits dirt, a jump of some 60 microseconds, played through the RIAA curve of the phono preamp. That shape stands out where a single sample does not, so small ticks in quiet songs go now
 * Declick uses both channels. Dirt sits in one wall of the groove, so the other channel says what the music was. That finds clicks one channel alone hides, and rebuilds them closer to what was there
+* Declick takes clusters apart. Dirt comes in crumbs, and when two clicks sat within a millisecond of each other, each one kept the other from being repaired
+* New: Only what goes past 17 kHz, on the Declick card. Dirt gives a click all the way up, a clap or a guitar pick stops where the recording does. With it on, Declick leaves the claps alone and can go after softer clicks. Match to this record turns it on when the clicks on your record do get that far, so a cartridge that rolls off sooner is safe
 * Big pops go. When the stylus got thrown, the repair gave up and left the pop in, and those are the loudest clicks on a record
 * Declick takes less of the music. The tail of a click is worked out from the hit now instead of guessed, so it no longer takes some bass along. A drum or a clap that hits both channels at once has a lot more to prove before it counts as a click
 * Declick does the same at every sample rate. At 96 and 192 kHz it is faster too

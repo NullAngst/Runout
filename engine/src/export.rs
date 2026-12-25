@@ -710,7 +710,7 @@ pub fn describe_chain(c: &crate::chain::Chain, fx: &crate::chain::SourceFx) -> S
         v.push(format!("hum {} Hz x{} {} Hz wide", c.hum.mains_hz, c.hum.harmonics, c.hum.width_hz));
     }
     if c.declick.enabled {
-        let spare = if c.declick.isolation_db > 0.0 { format!(" standing out {:.0} dB", c.declick.isolation_db) } else { String::new() };
+        let spare = if c.declick.isolation_db > 0.0 { format!(" standing out {:.0} dB{}", c.declick.isolation_db, if c.declick.treble { ", past 17 kHz" } else { "" }) } else { String::new() };
         v.push(format!("declick {:.1} dB/{:.1} ms{spare}", c.declick.threshold_db, c.declick.max_len_ms));
     }
     if c.decrackle.enabled {

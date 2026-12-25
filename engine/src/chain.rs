@@ -75,10 +75,14 @@ pub struct Declick {
     /// for music. 0 turns the check off and repairs every edge found.
     #[serde(skip_serializing_if = "off")]
     pub isolation_db: f32,
+    /// Leave alone what stops short of 17 kHz: dirt goes on where the recording
+    /// ends. Only with `isolation_db`, and only where clicks do get that far.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub treble: bool,
 }
 impl Default for Declick {
     fn default() -> Self {
-        Declick { enabled: true, threshold_db: 13.0, max_len_ms: 2.0, isolation_db: 0.0 }
+        Declick { enabled: true, threshold_db: 13.0, max_len_ms: 2.0, isolation_db: 0.0, treble: false }
     }
 }
 
@@ -447,6 +451,7 @@ impl Chain {
             && self.deemphasis == Deemphasis::default()
             && self.rumble.mono_below_hz == 0.0
             && self.declick.isolation_db == 0.0
+            && !self.declick.treble
             && !self.digital
     }
 
@@ -991,7 +996,7 @@ pub fn render(req: &RenderReq) -> RenderOut {
             passes: 2,
         };
         let found: Vec<Vec<declick::Click>> = if dc.isolation_db > 0.0 {
-            ticks::process(&mut buf, a, &ticks::TickParams { threshold_db: p.threshold_db, max_len: p.max_len, order, isolation_db: dc.isolation_db.min(24.0), rate })
+            ticks::process(&mut buf, a, &ticks::TickParams { threshold_db: p.threshold_db, max_len: p.max_len, order, isolation_db: dc.isolation_db.min(24.0), treble: dc.treble, rate })
         } else {
             buf.par_iter_mut().map(|c| declick::process(c, a, &p)).collect()
         };

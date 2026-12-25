@@ -5,7 +5,7 @@
 use crate::audio::SourceAudio;
 use crate::chain::{Chain, Declick, Decrackle, Rumble, Speed};
 use crate::channel_balance::{self, Bass};
-use crate::dsp::{declick, denoise::NoiseProfile};
+use crate::dsp::{declick, denoise::NoiseProfile, ticks};
 use crate::media::{Family, SideNaming};
 use crate::project::Project;
 use crate::rotation::{self, Rotation};
@@ -28,6 +28,8 @@ pub struct Found {
     pub clip_db: Option<f32>,
     /// Sharp edges per second in the quietest music, one channel.
     pub edges: f32,
+    /// Do clicks on this side reach past 17 kHz?
+    pub treble: bool,
 }
 
 pub fn measure(a: &SourceAudio) -> Found {
@@ -38,6 +40,7 @@ pub fn measure(a: &SourceAudio) -> Found {
         hum_hz: auto::detect_hum(a),
         clip_db: auto::detect_clipping(a),
         edges: edges(a),
+        treble: clicks_have_treble(a),
     }
 }
 
@@ -60,14 +63,33 @@ fn edges(a: &SourceAudio) -> f32 {
     n as f32 / (spots.len() * 5) as f32
 }
 
+/// Do clicks reach past 17 kHz here? They do with a decent cartridge, and then
+/// anything that stops short of that was on the recording. Told from the clicks
+/// in the quietest music.
+pub fn clicks_have_treble(a: &SourceAudio) -> bool {
+    const ENOUGH: usize = 20;
+    let rate = a.rate as usize;
+    let order = (rate / 2000).clamp(16, 48);
+    let len = rate * 5;
+    let (mut found, mut past) = (0, 0);
+    for s in groove_noise::levels(a).quiet_music(len, 8) {
+        let x = a.read(s as i64, (s + len) as i64);
+        let n = ticks::past_17k(&x, s as i64, &ticks::TickParams { threshold_db: 11.0, max_len: rate / 500, order, isolation_db: 4.0, treble: false, rate: a.rate });
+        found += n.0;
+        past += n.1;
+    }
+    found >= ENOUGH && past * 5 >= found * 2
+}
+
 pub fn is_crackly(a: &SourceAudio) -> bool {
     edges(a) > CRACKLY
 }
 
 /// Spare the music, unless the record crackles all the time: then clicks do
-/// not stand alone any more, and the bar for that comes down.
-pub fn set_declick(chain: &mut Chain, crackly: bool) {
-    chain.declick = Declick { enabled: true, threshold_db: 11.0, max_len_ms: 2.0, isolation_db: if crackly { 3.0 } else { 4.0 } };
+/// not stand alone any more, and the bar for that comes down. It can also come
+/// down where treble tells dirt from music.
+pub fn set_declick(chain: &mut Chain, crackly: bool, treble: bool) {
+    chain.declick = Declick { enabled: true, threshold_db: 11.0, max_len_ms: 2.0, isolation_db: if crackly || treble { 3.0 } else { 4.0 }, treble };
 }
 
 pub fn set_decrackle(chain: &mut Chain, crackly: bool) {
@@ -112,12 +134,15 @@ pub fn apply(chain: &mut Chain, noise: &mut Option<NoiseProfile>, f: &Found) -> 
     let mut notes = Vec::new();
 
     let crackly = f.edges > CRACKLY;
-    set_declick(chain, crackly);
+    set_declick(chain, crackly, f.treble);
     set_decrackle(chain, crackly);
     if crackly {
         notes.push("Crackly all the way through: Decrackle is on.".into());
     } else {
         notes.push("Clicks here and there, no steady crackle: Declick spares the music, Decrackle is off.".into());
+    }
+    if f.treble {
+        notes.push("Clicks on it reach past 17 kHz, so Declick leaves alone what does not: that was on the recording.".into());
     }
 
     chain.rumble.enabled = true;

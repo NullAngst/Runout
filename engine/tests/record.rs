@@ -169,6 +169,7 @@ fn matching_sets_the_stages_and_says_why() {
     let notes = tune::match_project(&mut p, id, &tune::measure(&a)).join("\n");
     let c = &p.chain;
     assert!(c.declick.isolation_db > 0.0 && !c.decrackle.enabled, "{notes}");
+    assert!(!c.declick.treble, "no clicks on it to tell the treble by");
     assert!(!c.denoise.enabled, "nothing to learn the noise from: {notes}");
     assert_eq!(c.channel.balance_db, 1.1);
     assert_eq!(c.rumble.mono_below_hz, 80.0);
@@ -222,7 +223,7 @@ fn mono_bass_takes_the_warp_and_leaves_the_music() {
 #[test]
 fn old_chains_are_saved_as_they_were() {
     let txt = serde_json::to_string(&Chain::default()).unwrap();
-    assert!(!txt.contains("isolation_db") && !txt.contains("mono_below_hz"));
+    assert!(!txt.contains("isolation_db") && !txt.contains("treble") && !txt.contains("mono_below_hz"));
     let mut c = Chain::default();
     c.declick.isolation_db = 4.0;
     assert!(!c.new_stages_default());

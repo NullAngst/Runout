@@ -403,6 +403,8 @@
           onchange={(v) => ch('Declick length', (c) => (c.declick.max_len_ms = v))} />
         <Num label="Stand out by" value={c.declick.isolation_db ?? 0} min={0} max={12} step={0.5} unit="dB" tip="Spares guitars, drums and applause: a click stands alone, and mostly in one channel. This is how far it must stand above what is around it. 0 repairs every edge, music included."
           onchange={(v) => ch('Declick isolation', (c) => (c.declick.isolation_db = v))} />
+        <label class="row" title="Dirt gives a click all the way up, a clap or a pick stops where the recording does. Leaves alone what stops short of 17 kHz. Auto turns it on when clicks on this record get that far; with a cartridge that rolls off sooner, leave it off, or clicks stay in."><input type="checkbox" checked={c.declick.treble ?? false} disabled={!c.declick.isolation_db}
+          onchange={(e) => ch('Declick treble', (c) => (c.declick.treble = (e.target as HTMLInputElement).checked))} /> Only what goes past 17 kHz</label>
       </StageCard>
 
     {:else if st === 'decrackle'}
