@@ -70,7 +70,7 @@
             ondragstart={() => (dragFrom = i)} ondragover={(e) => e.preventDefault()} ondrop={() => drop(i)} role="listitem">
             <span class="grip muted" title="Drag to reorder">::</span>
             <span class="mono small muted n">{it.disc}.{it.track ?? '-'}</span>
-            <span class="grow nm">{it.tags.title ?? it.name}<span class="muted small"> {it.name}</span></span>
+            <span class="grow nm">{it.tags.title ?? it.name}<span class="muted small file">{it.name}</span></span>
             <button class="ghost small" onclick={() => move(i, -1)} title="Move up">Up</button>
             <button class="ghost small" onclick={() => move(i, 1)} title="Move down">Down</button>
             <button class="small" class:on={it.raw} onclick={() => (it.raw = true)}>Raw</button>
@@ -93,6 +93,7 @@
   .item.dragging { opacity: 0.5; }
   .grip { font-family: var(--mono); }
   .n { width: 38px; }
+  .file { margin-left: 8px; }
   .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item button { font-size: 11px; padding: 1px 7px; }
 </style>

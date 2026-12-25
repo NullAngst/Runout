@@ -10,15 +10,16 @@ A check to run every couple of months. Nothing is pinned (no `Cargo.lock` or `pa
    - **Engine tests, `export_checks`**: the FLAC writer or the read-back check broke. `loud_24_bit_never_comes_out_bigger_than_pcm` failing means a flacenc release changed how frames come out; `engine/src/flac_write.rs` explains what it guards against. `the_check_catches_cut_off_damaged_and_padded_files` failing means claxon changed what it reports; `engine/src/verify.rs` is the place.
    - **Engine tests, `fixes`** (`engine/tests/fixes.rs`): one test per bug fixed before. Its name says which one came back.
    - **Engine tests, `record`** (`engine/tests/record.rs`): Match to this record on made-up records, where the speed, joins, balance and noise are known. If one fails after an update, a measurement drifted.
+   - **Engine tests, `import_tags`** (`engine/tests/import_tags.rs`): reading tags and what they fill in. If it fails after an update, look at lofty first.
    - **Engine tests, `every_theme_passes_wcag_aa`**: a color in `ui/src/styles.css` changed. Every text color has to reach 4.5:1 on every background.
    - **UI type check**: a Svelte or TypeScript release tightened something. Fix what it says.
-   - **App tests**: the playback scheduler (`app/src/player.rs`) or the IEC958 parser.
+   - **App tests**: the playback scheduler (`app/src/player.rs`), the IEC958 parser, or the tracklist lookup (`app/src/lookup.rs`), which is tested against a small server of its own. If the lookup test fails after an update, look at ureq.
    - **Smoke test**: `runout --self-test` prints which check failed and by how much.
 
 ## 2. Build a test release
 
 1. Make a release with a throwaway tag like `v0.0.0-test` (mark it pre-release) and run the Build AppImage workflow on it. See "Making a release" in README.md.
-2. Download the AppImage and run it. Open a project from before, check the dialog says what changed and the Level and Split steps show the project's settings. Play across a track change: no dip. Select a stretch, press Delete, play over it, Put back. Export, and check `sha256sum -c checksums.sha256` in the album folder passes. Run Check files on the same folder. Record a minute from a real input, walk to the Clean step and press Shift+Space: the side has to show up. No test covers real capture hardware.
+2. Download the AppImage and run it. Open a project from before, check the dialog says what changed and the Level and Split steps show the project's settings. Play across a track change: no dip. Select a stretch, press Delete, play over it, Put back. Export, and check `sha256sum -c checksums.sha256` in the album folder passes. Run Check files on the same folder. Import a tagged file and check its title and number come along. Look up a tracklist. Record a minute from a real input, walk to the Clean step and press Shift+Space: the side has to show up. No test covers real capture hardware.
 3. Delete the test release and its tag.
 
 ## 3. Check the runner image
@@ -42,7 +43,7 @@ The build and the checks run on `ubuntu-22.04` on purpose: an AppImage only star
 
 ## Where things live
 
-- `engine/` has all the audio work and no UI. One feature per file for the newer parts: `flac_write.rs` (writing), `verify.rs` (reading back), `checksums.rs` (the sums file), `cuts.rs` (cuts), `export_names.rs` (which file each track goes to, decided before anything is written), `dsp/ticks.rs` (clicks that stand alone, as a hit played through RIAA), `groove_noise.rs` (bare groove to learn noise from), `rotation.rs` (platter speed and flips, from the warp), `channel_balance.rs` (balance, from the bass), `tune.rs` (Match to this record: runs those and sets the stages).
+- `engine/` has all the audio work and no UI. One feature per file for the newer parts: `flac_write.rs` (writing), `verify.rs` (reading back), `checksums.rs` (the sums file), `cuts.rs` (cuts), `export_names.rs` (which file each track goes to, decided before anything is written), `dsp/ticks.rs` (clicks that stand alone, as a hit played through RIAA), `groove_noise.rs` (bare groove to learn noise from), `rotation.rs` (platter speed and flips, from the warp), `channel_balance.rs` (balance, from the bass), `tune.rs` (Match to this record: runs those and sets the stages), `album_match.rs` (the same for a record in several files), `import_tags.rs` (what the tags of an imported file are used for).
 - `cli/` is the headless `runout` command.
 - `app/` is the Tauri shell: commands, playback, capture.
 - `ui/` only draws and calls commands. Colors are tokens in `ui/src/styles.css`.

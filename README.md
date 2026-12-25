@@ -8,9 +8,9 @@ It ships as an AppImage, built by GitHub Actions. There is also a headless `runo
 
 ## What it does
 
-**Input.** Record straight from the source with auto-stop at the end (the run-out groove, the end of the tape, or digital silence), import WAV, FLAC, AIFF, OGG or MP3 files (one per side, or the whole release in one file as a complete capture), or import a folder of tracks that are already split. Folder import reads disc and track tags, falls back to natural filename order (`2 - Song.flac` before `10 - Song.flac`), treats subfolders like `Disc 1` as discs, and asks whether the files are Raw or already Cleaned. A capture that passes 4 GB switches to RF64 on its own, so a long reel at 96 kHz never hits the WAV size limit.
+**Input.** Record straight from the source with auto-stop at the end (the run-out groove, the end of the tape, or digital silence), import WAV, FLAC, AIFF, OGG or MP3 files (one per side, or the whole release in one file as a complete capture), or import a folder of tracks that are already split. Files with tags bring their titles, numbers, artist, album, year and genre along, and only fill in what is still empty. Folder import reads disc and track tags, falls back to natural filename order (`2 - Song.flac` before `10 - Song.flac`), treats subfolders like `Disc 1` as discs, and asks whether the files are Raw or already Cleaned. A capture that passes 4 GB switches to RF64 on its own, so a long reel at 96 kHz never hits the WAV size limit.
 
-**Split.** Nothing splits by itself, ever. A capture or an import arrives as one track per side (or program, reel, tape; a complete capture is one track), and you put the boundaries in: press M while listening to drop one at the playhead, select a stretch and press T, drag boundaries, merge and delete tracks. There is no auto-split button. Track edges play as captured: no fade, no mute, so a live recording runs straight through every track change. Fades at track edges are an option in the Split step (50 ms in, 500 ms out to start with, per track after that). A tracklist lookup on MusicBrainz fills in titles, filtered by the medium's format, and can snap boundaries to the track lengths.
+**Split.** Nothing splits by itself, ever. A capture or an import arrives as one track per side (or program, reel, tape; a complete capture is one track), and you put the boundaries in: press M while listening to drop one at the playhead, select a stretch and press T, drag boundaries, merge and delete tracks. There is no auto-split button. Track edges play as captured: no fade, no mute, so a live recording runs straight through every track change. Fades at track edges are an option in the Split step (50 ms in, 500 ms out to start with, per track after that). A tracklist lookup on MusicBrainz fills in titles, filtered by the medium's format, and can snap boundaries to the track lengths. Files that came with tags do not need it.
 
 **Cut.** Select a stretch on the waveform and press Delete (or K, or Ctrl+X) to take it out: a cough, a dropout, a bad splice, a tuning break. Export removes it with a 20 ms crossfade and playback jumps over it. Cuts are listed in the Split step, where Put back undoes one, and they show hatched on the timeline.
 
@@ -122,12 +122,12 @@ Deck profiles live in Settings. Measure fills one in from the open project: capt
 ### Record notes
 
 - **Complete capture.** I record a whole release in Audacity, cut the gaps at the flips and record changes, and import one big file. For that, pick Complete Capture - Vinyl as the medium, or press **Complete capture** in the Import section. Nothing gets called Side A, it arrives as one track, and the info file takes the speed off the record. The next new project starts out the same way.
-- **Match to this record** sets the stages by measuring instead of guessing. It runs by itself on the first raw capture or import of a new vinyl project, unless you picked a condition or changed the settings first, and the button in the Clean step runs it any time. It takes a few seconds per half hour and lists what it found. Everything it sets is yours to change after.
+- **Match to this record** sets the stages by measuring instead of guessing. It runs by itself on the first raw capture or import of a new vinyl project, unless you picked a condition or changed the settings first, and the button in the Clean step runs it any time. It lists what it found, and everything it sets is yours to change after. When a record comes in several files, like a folder of songs, it measures all of them and goes by what most of them say, since one song is not the record. That takes a few seconds per song.
   - *Speed.* No record is perfectly flat, and the warp repeats once per turn, so it says how fast the platter ran. It is only reported. Auto on the Speed card corrects it, since that means resampling. A very flat record gives no reading.
   - *Balance.* Records are cut with deep bass in the middle, so a level difference there comes from the cartridge or the preamp.
-  - *Surface noise.* Learned from bare groove: a lead-in, a run-out, or a gap of 0.15 s or more anywhere. A live record cut tight has none, and then Denoise stays off, because learning from the audience takes the audience out of everything. If you know where there is some, select it and press Learn.
-  - *Clicks.* Declick is set to spare the music. Decrackle only goes on for a record that crackles all the way through.
-- **Declick, Stand out by.** How far a click has to stand above what is around it, 4 dB to start with. A jump in both channels at once in the middle of loud music has to stand out twice as far, since that is usually a drum. The price: a small click right under a loud guitar is left in, where it is also hardest to hear. Lower it for more, or set it to 0 to repair every edge like older versions did. If Hear only what is removed plays music, turn it up.
+  - *Surface noise.* Learned from bare groove: a lead-in, a run-out, or a gap of 0.15 s or more anywhere, far below the music and holding still. A fade or a quiet intro does not count. A live record cut tight has none, and then Denoise stays off, because learning from the audience takes the audience out of everything. If you know where there is some, select it and press Learn.
+  - *Clicks.* Declick is set to spare the music. Decrackle only goes on for a record that crackles all the way through, in one channel or the other. Sharp edges in both at once are a synth or a drum.
+- **Declick, Stand out by.** How far a click has to stand above what is around it, 4 dB to start with. The louder a click is, the further it has to stand out over the noise, since real ones get rarer the louder they are and loud guitars do not. A jump in both channels at once is usually a drum: in the middle of loud music it has to stand out twice as far, and when both go the same way, eight times. The price: a small click right under a loud guitar is left in, where it is also hardest to hear. Lower it for more, or set it to 0 to repair every edge like older versions did. If Hear only what is removed plays music, turn it up.
 - **Declick, Only what goes past 17 kHz.** Dirt hits the stylus long after the recording was made, so its click goes all the way up. A clap or a pick stops where the recording stops, often around 16 kHz. With this on, Declick leaves alone what stops short, and Stand out by can come down to 3 dB. It only works when your cartridge gets that far: Match to this record checks the clicks and turns it on if they do. LEAVE IT OFF WITH A CARTRIDGE THAT ROLLS OFF SOONER, or real clicks stay in.
 - **Flips.** Every side has a warp of its own, so where the pattern changes, the record was turned over or changed. Those spots are marked on the timeline and listed in the Split step. They split nothing. Needs about 8 turns of each side, and sides warped enough to tell apart.
 - **Mono LP** sums the channels by default, which cancels the vertical noise a mono groove cannot carry. Best channel auto is there for a record with one worn wall.
@@ -190,6 +190,9 @@ runout --self-test
 
 # a whole release in one file: measure the record, set the stages from that
 runout process --medium vinyl-complete --preset auto live_album.flac
+
+# a folder of tagged songs off one record: measure all of them, set the stages from that
+runout process --preset auto ~/Music/Rips/Album/
 
 # one folder of old rips, worn record settings
 runout process --preset worn-70s ~/Music/Old/Album/
@@ -288,7 +291,7 @@ Nothing builds or releases on a push or a tag push. Pushes to main and pull requ
 1. Add an entry for the release at the top of `CHANGELOG.md`, since the build uses the newest entry as the release notes.
 2. Bump the version in `package.json`, `app/tauri.conf.json` and the three `Cargo.toml` files (engine, app, cli), so builds from source say it too. The workflow sets it from the tag either way.
 3. On GitHub, go to Releases and press Draft a new release.
-4. Under Choose a tag, type a new tag like `v1.5.0` and pick Create new tag on publish.
+4. Under Choose a tag, type a new tag like `v1.6.0` and pick Create new tag on publish.
 5. Give it a title and publish it. The notes can stay empty; the build fills them in.
 6. Go to Actions and click the Build AppImage workflow.
 7. Press Run workflow, pick the tag you just made under "Use workflow from", and run it.
@@ -306,6 +309,7 @@ Nothing is pinned. There is no `Cargo.lock` or `package-lock.json` in the repo, 
 - **Wow and azimuth curves come from Analyze** and are stored in the project's `analysis/` folder. Preview only applies them. If those files go missing, the project still opens and Analyze rebuilds them.
 - **Leveling in preview**, when it is on, uses the gains from the last Analyze. Until you analyze, preview plays at unity gain with the limiter on, and the track list marks tracks that are stale.
 - **Folder imports start with no fade times**, since those files are already trimmed and fading them would clip gapless albums. With track fades switched on, set them per track if you want them.
+- **MusicBrainz says 503** when its servers are full, or when more than one request per second comes from your internet address. Everything on your network counts: Picard, Jellyfin, whichever else uses it. Runout waits and asks four times over about 15 seconds. If it is still busy, give it a minute.
 - **Cuts in preview** jump straight over the cut; export crossfades across it, so the export is the smoother of the two.
 - **Very loud 24-bit blocks** that FLAC's predictors cannot shrink are stored as plain PCM inside the FLAC. The report says how many frames that was. The file is still a normal, valid FLAC.
 - **Cleaned imports and digital captures pass through bit for bit**: no DC filter, no fades, no dither. Turning any stage on for that file brings the full path back.
@@ -318,7 +322,7 @@ Nothing is pinned. There is no `Cargo.lock` or `package-lock.json` in the repo, 
 - **Speed and wow correction** use the engine's own windowed-sinc interpolator rather than rubato, because preview blocks need to read the source at exact absolute positions.
 - **Playback EQ curves** are built from analog time constants as first-order sections matched at DC and a reference frequency, which tracks the analog curve closer than a plain bilinear transform near the top of the band. The 78 curves come from a cited table, named in `engine/src/dsp/tape_eq.rs`.
 - **Off-center pressing correction** is not in yet. Match to this record sees the once-per-turn pattern, but not how far the pitch swings with it.
-- **Declick does not find everything.** In loud passages it gets about six in seven clicks that reach -12 dBFS, four in five at -18 and seven in ten at -24. In quiet passages, four in five at -36 and about half at -48. Those are counts of clicks put in on purpose, at known levels, with the shape a stylus gives them, and with the check for 17 kHz on.
+- **Declick does not find everything.** In loud passages it gets about six in seven clicks that reach -12 dBFS, four in five at -18 and seven in ten at -24. In quiet passages, four in five at -36 and about half at -48. In a solid wall of distorted guitars it is six in ten at -24. Those are counts of clicks put in on purpose, at known levels, with the shape a stylus gives them, and with the check for 17 kHz on.
 
 ## Layout
 
