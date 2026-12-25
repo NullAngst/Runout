@@ -282,8 +282,9 @@ fn one_channel(x: &mut [f32], other: Option<&Vec<f32>>, abs0: i64, prm: &TickPar
                 }
                 let (strict, among) = neighbours(l, i, prm);
                 // one of several in a row, like a scratch, has to be in one wall
-                // and right next to certain dirt it need not be bright itself
-                let company = prm.treble && out.iter().any(|f| f.treble_db > FULL_DB && f.click.pos.abs_diff(i) < prm.rate as usize * 20 / 1000);
+                // and right next to certain dirt, how big that is
+                let near = prm.rate as usize * 20 / 1000;
+                let company = out.iter().filter(|f| prm.treble && f.treble_db > FULL_DB && f.click.pos.abs_diff(i) < near).map(|f| f.click.size).fold(0.0f32, f32::max);
                 let found = [(strict, false), (among, true)]
                     .into_iter()
                     .filter(|(around, _)| l[i] >= need * around)
@@ -603,7 +604,7 @@ fn proof(len: usize, rate: u32) -> f32 {
 /// within a millisecond or so are taken out one after the other and judged
 /// together.
 #[allow(clippy::too_many_arguments)]
-fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: usize, i: usize, limit: f32, around: f32, row: bool, company: bool, prm: &TickParams) -> Option<Found> {
+fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: usize, i: usize, limit: f32, around: f32, row: bool, company: f32, prm: &TickParams) -> Option<Found> {
     let p = prm.order;
     let near = prm.rate as usize * 3 / 2000;
     let rise = hits.rise;
@@ -684,7 +685,9 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
             if longest <= prm.max_len && ordinary <= (1.5 * sigma).max(0.1 * limit) && around * proof <= limit && after * proof <= (0.5 * limit).max(calm) {
                 let (first, hit) = together(&found);
                 let (treble_db, dull) = spectrum(&hit, prm.rate);
-                let dirt = company && found.len() == 1 && treble_db > DULLEST_DB && jump(at) <= 0.35;
+                // next to certain dirt about as big, it need not be bright itself
+                let top = hit.iter().fold(0.0f64, |m, v| m.max(v.abs())) as f32;
+                let dirt = company > 0.5 * top && found.len() == 1 && treble_db > DULLEST_DB && jump(at) <= 0.35;
                 if prm.treble && treble_db < STOPS_DB && !dull && !dirt {
                     break;
                 }
