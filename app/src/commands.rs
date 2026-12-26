@@ -997,7 +997,9 @@ pub fn preset_apply(st: State<'_, App>, id: String, track_id: Option<u64>) -> R<
     let pr = presets::find(&id).ok_or("no such preset")?;
     edit(&st, "Apply preset", |p, _| {
         let c = chain_of(p, track_id);
+        let before = c.clone();
         *c = presets::apply(c, &pr);
+        presets::keep_sparing(c, &before, &pr);
         Ok(())
     })
 }
@@ -1441,11 +1443,12 @@ pub fn batch_plan(root: String) -> Vec<String> {
 
 #[tauri::command]
 pub fn batch_run(app: AppHandle, st: State<'_, App>, folders: Vec<String>, preset: Option<String>, mut opts: batch::BatchOptions, medium: Option<String>) -> R<()> {
-    opts.match_record = preset.as_deref() == Some(batch::MATCH) && !opts.cleaned;
     let pr = match preset.as_deref().filter(|s| !s.is_empty() && *s != batch::MATCH) {
         Some(id) => Some(presets::find(id).ok_or("no such preset")?),
         None => None,
     };
+    // a condition says how worn it looks, the record says the rest
+    opts.match_record = !opts.cleaned && (preset.as_deref() == Some(batch::MATCH) || pr.as_ref().is_some_and(presets::is_vinyl_condition));
     let med = match medium.as_deref().filter(|s| !s.is_empty() && *s != "vinyl-lp") {
         Some(id) => Some(media::find(id).ok_or("no such medium")?),
         None => None,
@@ -1558,7 +1561,14 @@ pub fn medium_set(st: State<'_, App>, id: String, condition: Option<String>, dec
         None => None,
     };
     let v = edit(&st, "Medium", |p, _| {
+        let before = p.chain.clone();
         media::apply_to_project(p, &m, cond.as_ref(), dk.as_ref());
+        if let Some(c) = &cond {
+            // nothing on it yet: the first side gets measured, and sees to that
+            if p.sources.iter().any(|s| s.raw) {
+                presets::keep_sparing(&mut p.chain, &before, c);
+            }
+        }
         Ok(())
     })?;
     let mut pr = st.prefs.lock().unwrap();

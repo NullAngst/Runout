@@ -62,8 +62,8 @@
   {#if sel}
     <div class="row wrap under">
       <label class="row grow"><span class="lab">Condition</span>
-        <select class="grow" bind:value={condition} title="How worn it is. Sets how hard the restoration stages work.">
-          <option value="">{sel.family === 'vinyl' ? 'Default settings' : 'None'}</option>
+        <select class="grow" bind:value={condition} title={sel.family === 'vinyl' ? 'How worn it looks. Runout measures the record on import and sets the cleaning from that whatever you pick here. This adds what cannot be measured, like the tone of a worn LP.' : 'How worn it is. Sets how hard the restoration stages work.'}>
+          <option value="">{sel.family === 'vinyl' ? 'Go by what it measures' : 'None'}</option>
           {#each conditions as p (p.id)}<option value={p.id}>{p.name}{p.builtin ? '' : ' (yours)'}</option>{/each}
         </select></label>
       <label class="row grow"><span class="lab">Deck</span>

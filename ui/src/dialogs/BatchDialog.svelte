@@ -60,10 +60,9 @@
         <select class="grow" bind:value={medium}>
           {#each ui.media?.media ?? [] as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
         </select></label>
-      <label class="row"><span style="width:90px">Preset</span>
+      <label class="row" title={fam === 'vinyl' ? 'Each record is measured whichever condition you pick. One you saved yourself is used as it is.' : 'What every album here is cleaned with'}><span style="width:90px">Preset</span>
         <select class="grow" bind:value={preset}>
-          {#if fam === 'vinyl'}<option value="auto">Match each record (measured)</option>{/if}
-          <option value="">Default settings</option>
+          {#if fam === 'vinyl'}<option value="auto">Match each record (measured)</option>{:else}<option value="">Default settings</option>{/if}
           {#each ui.presets.filter((p) => (p.family ?? 'vinyl') === fam) as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
         </select></label>
       <div class="row"><span style="width:90px" class="muted">Files are</span>

@@ -20,6 +20,9 @@
 //!   no matter how loud the music is. Loud guitars throw up something that
 //!   just about passes for a big click several times a second. So the bigger
 //!   it is, the further it has to stand out.
+//! - Nothing rings after it. A snap, a pick or a synth starts with an edge like
+//!   a click and goes on for some milliseconds. After dirt, the music is as loud
+//!   as it was before.
 //! - It is not on the beat. The beater of a kick drum is as short as a click,
 //!   but it is in the middle, so both channels jump at once and the same way.
 
@@ -79,12 +82,37 @@ const RARE_PER_DB: f32 = 0.25;
 /// kick drums are in the middle.
 const IN_STEP: f64 = 0.2;
 const BOTH_JUMP: f32 = 0.35;
-/// This many times its neighbours and it is dirt, no matter how it looks. One
-/// that seems to stop short of 17 kHz also has to be over in BRIEF seconds: a
-/// stylus thrown one way and straight back has a notch right there, while a tap
-/// on a guitar just takes longer.
+/// This many times its neighbours and it is dirt, no matter how it looks.
 const TOWERS: f32 = 8.0;
-const BRIEF: f32 = 110e-6;
+/// A hit that seems to stop short of 17 kHz is dirt after all when it is over in
+/// BRIEF seconds and this many times its neighbours: a stylus thrown one way and
+/// straight back has a notch right there, while a tap on a guitar takes longer.
+/// FAR times its neighbours it may take longer too, if it is no more than
+/// JUST_DB short of the treble it should have.
+const BRIEF: f32 = 125e-6;
+const CLEAR: f32 = 3.5;
+const FAR: f32 = 12.0;
+const JUST_DB: f64 = 5.0;
+/// This much louder right after a hit than before it, in dB, and the hit set
+/// something ringing. Under RING_SHARE of the click it does not count.
+const RINGS_DB: f32 = 9.0;
+const RING_SHARE: f32 = 0.04;
+/// Where that is heard: a snap or a pick for some milliseconds, a synth for a
+/// handful of quick swings.
+const RINGS: [Ring; 2] = [
+    Ring { hz: (1500.0, 6000.0), after: (0.8e-3, 2.2e-3), half: 0.67e-3 },
+    Ring { hz: (2500.0, 8000.0), after: (0.3e-3, 0.9e-3), half: 0.5e-3 },
+];
+/// What it is compared with, in seconds from the hit. The calmer of the two
+/// counts, since a hit in the other wall may be in one of them.
+const RING_BEFORE: [(f64, f64); 2] = [(-5e-3, -0.8e-3), (-12e-3, -5e-3)];
+struct Ring {
+    hz: (f64, f64),
+    /// Seconds from the hit.
+    after: (f64, f64),
+    /// Reach of the filter that lets `hz` through, in seconds.
+    half: f64,
+}
 /// Time constants of the RIAA playback curve, in seconds.
 const RIAA: [f64; 3] = [3180e-6, 318e-6, 75e-6];
 /// Hits looked for, as (when, how wide, how tall) bumps in seconds from the
@@ -350,6 +378,8 @@ struct Hits {
     /// How far past its peak the longest of them goes, and before it.
     reach: usize,
     before: usize,
+    /// The filters of RINGS, one half of each, the middle first.
+    rings: [Vec<f32>; 2],
 }
 
 /// One of the KINDS at a sample rate.
@@ -448,7 +478,42 @@ impl Hits {
         let kinds: Vec<Expected> = KINDS.iter().map(|k| Expected::new(k, fs)).collect();
         let reach = kinds.iter().map(|k| k.n - k.before.min(k.n)).max().unwrap_or(0) + SHIFTS;
         let before = kinds.iter().map(|k| k.before).max().unwrap_or(0) + 1;
-        Hits { rise, shapes, riaa, kinds, reach, before }
+        let rings = RINGS.map(|r| {
+            let half = (r.half * fs).round() as usize;
+            (0..=half)
+                .map(|i| {
+                    let sinc = |hz: f64| if i == 0 { 2.0 * hz / fs } else { (std::f64::consts::TAU * hz / fs * i as f64).sin() / (std::f64::consts::PI * i as f64) };
+                    ((sinc(r.hz.1) - sinc(r.hz.0)) * (0.54 + 0.46 * (std::f64::consts::PI * i as f64 / half as f64).cos())) as f32
+                })
+                .collect()
+        });
+        Hits { rise, shapes, riaa, kinds, reach, before, rings }
+    }
+
+    /// Did the hit at `pos` with its peak at i set something ringing? By how much
+    /// louder it is right after than before, once the hit is taken out. By the
+    /// median, so that a crumb nearby does not count.
+    fn rings(&self, x: &[f32], i: usize, pos: usize, hit: &[f64], rate: u32) -> bool {
+        let at = |t: f64| (i as f64 + t * rate as f64).max(0.0) as usize;
+        let most = self.rings[0].len();
+        let from = at(RING_BEFORE[1].0).saturating_sub(most).min(pos);
+        let mut y = x[from..(at(RINGS[0].after.1) + most).min(x.len())].to_vec();
+        let click = take_out(&mut y, pos - from, hit, self);
+        self.rings.iter().zip(&RINGS).any(|(filter, r)| {
+            let half = filter.len() - 1;
+            let loud = |(a, b): (f64, f64)| {
+                let mut v: Vec<f32> = (at(a).max(from + half) - from..(at(b) - from).min(y.len().saturating_sub(half)))
+                    .map(|j| (filter[0] * y[j] + filter.iter().enumerate().skip(1).map(|(k, h)| h * (y[j - k] + y[j + k])).sum::<f32>()).abs())
+                    .collect();
+                let mid = v.len() / 2;
+                v.get(mid)?;
+                Some(*v.select_nth_unstable_by(mid, f32::total_cmp).1)
+            };
+            // nothing before it to compare with, at the start of a file
+            let (Some(after), Some(before)) = (loud(r.after), RING_BEFORE.into_iter().filter_map(loud).reduce(f32::min)) else { return false };
+            // what a repair leaves of a big pop in near silence is no ring
+            after > RING_SHARE * click.size && after > 10f32.powf(RINGS_DB / 20.0) * before
+        })
     }
 
     /// Samples of prediction error it takes to judge one position.
@@ -717,12 +782,17 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
                 // next to certain dirt about as big, it need not be bright itself
                 let top = hit.iter().fold(0.0f64, |m, v| m.max(v.abs())) as f32;
                 let dirt = company > 0.5 * top && found.len() == 1 && treble_db > DULLEST_DB && jump(at) <= 0.35;
-                let lone = found.len() == 1 && longest as f32 <= BRIEF * prm.rate as f32 && stands > TOWERS * around && jump(at) <= BOTH_JUMP;
+                let brief = longest as f32 <= BRIEF * prm.rate as f32 && stands > CLEAR * around;
+                let just = treble_db > STOPS_DB - JUST_DB && stands > FAR * around;
+                let lone = found.len() == 1 && (brief || just) && jump(at) <= BOTH_JUMP;
                 if prm.treble && treble_db < STOPS_DB && !dull && !dirt && !lone {
                     break;
                 }
                 let bar = RARE_BAR + RARE_PER_DB * (20.0 * top.max(1e-9).log10() - RARE_FROM_DB);
                 if stands < bar * sigma && company <= 0.5 * top {
+                    break;
+                }
+                if hits.rings(x, i, from + first, &hit, prm.rate) {
                     break;
                 }
                 return Some(Found { click: take_out(x, from + first, &hit, hits), treble_db });
@@ -1160,5 +1230,60 @@ mod tests {
         process(&mut x, 0, &TickParams { treble: true, ..params() });
         let gone = at.iter().filter(|a| off(&x[0], &clean[0], **a) < 0.1 * off(&dirty[0], &clean[0], **a)).count();
         assert!(gone >= 24, "{gone} of {}", at.len());
+    }
+
+    /// The same tick with people clapping right after it. It does not tower over
+    /// those, but it is over too fast for a clap. The claps stay.
+    #[test]
+    fn a_brief_tick_goes_in_applause_too() {
+        let mut clean = quiet_music(RATE as usize * 6, RATE);
+        let at: Vec<usize> = (1..28).map(|k| k * 10007).collect();
+        at.iter().for_each(|a| (3..9).for_each(|k| add(&mut clean[0], *a + 150 * k, &clap(0.04))));
+        let bump = |t: f64| (-0.5 * (t / 16e-6).powi(2)).exp();
+        let tick = played(0.2, RATE, |t| bump(t) - bump(t - 56e-6));
+        let mut x = clean.to_vec();
+        at.iter().for_each(|a| add(&mut x[0], *a, &tick));
+        let dirty = x.clone();
+        process(&mut x, 0, &TickParams { treble: true, ..params() });
+        let gone = at.iter().filter(|a| off(&x[0], &clean[0], **a) < 0.1 * off(&dirty[0], &clean[0], **a)).count();
+        let claps = at.iter().filter(|a| off(&x[0], &clean[0], **a + 900) > 1e-5).count();
+        assert!(gone >= 24, "{gone} of {}", at.len());
+        assert!(claps <= 1, "{claps} claps touched");
+    }
+
+    /// A finger snap and a bright synth on one side start with the edge of a click
+    /// and ring on for some milliseconds, each in its own range.
+    #[test]
+    fn what_rings_on_is_music() {
+        let clean = quiet_music(RATE as usize * 6, RATE);
+        let at: Vec<usize> = (1..28).map(|k| k * 10007).collect();
+        let taken = |hz: f64, lasts: f64| {
+            let mut sound = click(0.1, 16e-6, RATE);
+            for (i, v) in sound.iter_mut().enumerate().skip(20) {
+                let t = (i as f64 / RATE as f64) - 400e-6;
+                *v += (0.05 * (std::f64::consts::TAU * hz * t).sin() * (-t / lasts).exp()) as f32;
+            }
+            let mut x = clean.to_vec();
+            at.iter().for_each(|a| add(&mut x[0], *a, &sound));
+            let before = x[0].clone();
+            process(&mut x, 0, &TickParams { treble: true, ..params() });
+            at.iter().filter(|a| off(&x[0], &before, **a) > 1e-5).count()
+        };
+        let (snap, synth, dirt) = (taken(2100.0, 3e-3), taken(7000.0, 2.5e-3), taken(2100.0, 1e-9));
+        assert!(snap <= 1, "{snap} of {} snaps touched", at.len());
+        assert!(synth <= 1, "{synth} of {} notes touched", at.len());
+        assert!(dirt >= 26, "{dirt} clicks found");
+    }
+
+    /// A click a few milliseconds into the file has nothing before it to go by.
+    #[test]
+    fn a_click_right_at_the_start_goes_too() {
+        let mut clean = quiet_music(RATE as usize * 2, RATE);
+        clean.iter_mut().for_each(|c| c[..400].fill(0.0));
+        let mut x = clean.to_vec();
+        add(&mut x[0], 420, &click(0.1, 16e-6, RATE));
+        let before = off(&x[0], &clean[0], 420);
+        process(&mut x, 0, &params());
+        assert!(off(&x[0], &clean[0], 420) < 0.1 * before);
     }
 }

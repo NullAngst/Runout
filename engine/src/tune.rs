@@ -235,14 +235,25 @@ pub(crate) fn rotation_notes(r: &Rotation, project_rpm: f32) -> Vec<String> {
 }
 
 /// Does a side landing in this project get matched by itself? The first one of
-/// a vinyl project does, as long as nobody has picked settings yet.
+/// a vinyl project does, as long as nobody has changed a setting yet. Picking a
+/// condition is not that: it says how worn the record looks, and the record
+/// says the rest. Settings somebody saved as their own condition are left alone.
 pub fn on_arrival(p: &Project) -> bool {
     let m = &p.medium;
-    let mut fresh = crate::media::resolve_chain(&m.preset, None, p.deck.as_deref().and_then(crate::media::find_deck).as_ref());
-    fresh.level = p.chain.level.clone();
+    let deck = p.deck.as_deref().and_then(crate::media::find_deck);
+    let condition = match &m.condition {
+        None => None,
+        Some(id) => match crate::presets::find(id).filter(crate::presets::is_vinyl_condition) {
+            Some(c) => Some(c),
+            None => return false,
+        },
+    };
     // a medium with cleaning settings of its own, like a 78, keeps them
-    let plain = fresh.declick == Declick::default() && fresh.rumble == Rumble::default();
-    plain && m.preset.family == Family::Vinyl && m.condition.is_none() && !p.sources.iter().any(|s| s.raw) && p.chain == fresh
+    let own = crate::media::resolve_chain(&m.preset, None, deck.as_ref());
+    let plain = own.declick == Declick::default() && own.rumble == Rumble::default();
+    let mut fresh = crate::media::resolve_chain(&m.preset, condition.as_ref(), deck.as_ref());
+    fresh.level = p.chain.level.clone();
+    plain && m.preset.family == Family::Vinyl && !p.sources.iter().any(|s| s.raw) && p.chain == fresh
 }
 
 /// The whole thing on a project: the stages every track uses, from this side.
