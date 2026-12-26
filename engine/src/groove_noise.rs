@@ -5,11 +5,14 @@
 //! and a capture trimmed to the music has no lead-in, so the quietest spot is
 //! an audience or a held chord. Learned as noise, it gets taken out of
 //! everything. Bare groove sits far below the music and it holds still: a fade
-//! slides past that level and a quiet intro jumps around it. Levels are taken
-//! above 300 Hz, since rumble and warp are often louder than the hiss.
+//! slides past that level and a quiet intro jumps around it. An audience between
+//! songs can hold still too, but it is all voices and hands: at 10 kHz there is
+//! next to nothing left of it, where a groove hisses on. Levels are taken above
+//! 300 Hz, since rumble and warp are often louder than the hiss.
 
 use crate::audio::SourceAudio;
 use crate::dsp::biquad;
+use crate::dsp::denoise::NoiseProfile;
 
 /// Seconds per level reading.
 const STEP_S: f64 = 0.05;
@@ -21,6 +24,9 @@ const BELOW_ANYWHERE_DB: f32 = 32.0;
 /// and how far it may get louder or quieter from its first half to its second.
 const SPREAD_DB: f32 = 6.0;
 const SLIDE_DB: f32 = 3.0;
+/// How much quieter bare groove may be at 10 kHz than at 1.7, per Hz. It loses
+/// 6 to 8 dB. An audience loses 24 or more.
+const DROPS_DB: f32 = 12.0;
 
 pub struct Levels {
     step: usize,
@@ -104,6 +110,12 @@ impl Levels {
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v.into_iter().take(n).map(|x| x.1).collect()
     }
+}
+
+/// Does it go on to the top like groove noise does, and not stop like a crowd?
+/// A file too slow to have a top cannot tell.
+pub fn hisses(n: &NoiseProfile) -> bool {
+    n.rate < 24000 || n.density(1200.0, 2400.0) - n.density(8000.0, 12000.0) <= DROPS_DB
 }
 
 /// The level half of the readings are under.

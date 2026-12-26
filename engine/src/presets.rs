@@ -97,6 +97,25 @@ fn tape_conditions(fam: Family) -> Vec<Preset> {
     ]
 }
 
+/// Is this one of the conditions a record can look like? They say how worn it
+/// looks, and what is on it still gets measured. One saved by hand is somebody's
+/// finished settings.
+pub fn is_vinyl_condition(p: &Preset) -> bool {
+    p.builtin && p.family == Family::Vinyl
+}
+
+/// For a condition picked in the app: Declick goes on telling clicks from music
+/// the way it did before. The conditions are older than that, and by themselves
+/// they repair every sharp edge there is. `apply` does exactly what it always
+/// did, for scripts that count on it.
+pub fn keep_sparing(chain: &mut Chain, before: &Chain, picked: &Preset) {
+    const STAND_OUT_DB: f32 = 4.0;
+    if is_vinyl_condition(picked) {
+        chain.declick.isolation_db = if before.declick.isolation_db > 0.0 { before.declick.isolation_db } else { STAND_OUT_DB };
+        chain.declick.treble = before.declick.treble;
+    }
+}
+
 /// Condition presets for one family.
 pub fn for_family(fam: Family) -> Vec<Preset> {
     list().into_iter().filter(|p| p.family == fam).collect()

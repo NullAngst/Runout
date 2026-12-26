@@ -79,12 +79,17 @@ const RARE_PER_DB: f32 = 0.25;
 /// kick drums are in the middle.
 const IN_STEP: f64 = 0.2;
 const BOTH_JUMP: f32 = 0.35;
-/// This many times its neighbours and it is dirt, no matter how it looks. One
-/// that seems to stop short of 17 kHz also has to be over in BRIEF seconds: a
-/// stylus thrown one way and straight back has a notch right there, while a tap
-/// on a guitar just takes longer.
+/// This many times its neighbours and it is dirt, no matter how it looks.
 const TOWERS: f32 = 8.0;
-const BRIEF: f32 = 110e-6;
+/// A hit that seems to stop short of 17 kHz is dirt after all when it is over in
+/// BRIEF seconds and this many times its neighbours: a stylus thrown one way and
+/// straight back has a notch right there, while a tap on a guitar takes longer.
+/// FAR times its neighbours it may take longer too, if it is no more than
+/// JUST_DB short of the treble it should have.
+const BRIEF: f32 = 125e-6;
+const CLEAR: f32 = 3.5;
+const FAR: f32 = 12.0;
+const JUST_DB: f64 = 5.0;
 /// Time constants of the RIAA playback curve, in seconds.
 const RIAA: [f64; 3] = [3180e-6, 318e-6, 75e-6];
 /// Hits looked for, as (when, how wide, how tall) bumps in seconds from the
@@ -717,7 +722,9 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
                 // next to certain dirt about as big, it need not be bright itself
                 let top = hit.iter().fold(0.0f64, |m, v| m.max(v.abs())) as f32;
                 let dirt = company > 0.5 * top && found.len() == 1 && treble_db > DULLEST_DB && jump(at) <= 0.35;
-                let lone = found.len() == 1 && longest as f32 <= BRIEF * prm.rate as f32 && stands > TOWERS * around && jump(at) <= BOTH_JUMP;
+                let brief = longest as f32 <= BRIEF * prm.rate as f32 && stands > CLEAR * around;
+                let just = treble_db > STOPS_DB - JUST_DB && stands > FAR * around;
+                let lone = found.len() == 1 && (brief || just) && jump(at) <= BOTH_JUMP;
                 if prm.treble && treble_db < STOPS_DB && !dull && !dirt && !lone {
                     break;
                 }
