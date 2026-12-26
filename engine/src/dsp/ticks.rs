@@ -1250,4 +1250,40 @@ mod tests {
         assert!(gone >= 24, "{gone} of {}", at.len());
         assert!(claps <= 1, "{claps} claps touched");
     }
+
+    /// A finger snap and a bright synth on one side start with the edge of a click
+    /// and ring on for some milliseconds, each in its own range.
+    #[test]
+    fn what_rings_on_is_music() {
+        let clean = quiet_music(RATE as usize * 6, RATE);
+        let at: Vec<usize> = (1..28).map(|k| k * 10007).collect();
+        let taken = |hz: f64, lasts: f64| {
+            let mut sound = click(0.1, 16e-6, RATE);
+            for (i, v) in sound.iter_mut().enumerate().skip(20) {
+                let t = (i as f64 / RATE as f64) - 400e-6;
+                *v += (0.05 * (std::f64::consts::TAU * hz * t).sin() * (-t / lasts).exp()) as f32;
+            }
+            let mut x = clean.to_vec();
+            at.iter().for_each(|a| add(&mut x[0], *a, &sound));
+            let before = x[0].clone();
+            process(&mut x, 0, &TickParams { treble: true, ..params() });
+            at.iter().filter(|a| off(&x[0], &before, **a) > 1e-5).count()
+        };
+        let (snap, synth, dirt) = (taken(2100.0, 3e-3), taken(7000.0, 2.5e-3), taken(2100.0, 1e-9));
+        assert!(snap <= 1, "{snap} of {} snaps touched", at.len());
+        assert!(synth <= 1, "{synth} of {} notes touched", at.len());
+        assert!(dirt >= 26, "{dirt} clicks found");
+    }
+
+    /// A click a few milliseconds into the file has nothing before it to go by.
+    #[test]
+    fn a_click_right_at_the_start_goes_too() {
+        let mut clean = quiet_music(RATE as usize * 2, RATE);
+        clean.iter_mut().for_each(|c| c[..400].fill(0.0));
+        let mut x = clean.to_vec();
+        add(&mut x[0], 420, &click(0.1, 16e-6, RATE));
+        let before = off(&x[0], &clean[0], 420);
+        process(&mut x, 0, &params());
+        assert!(off(&x[0], &clean[0], 420) < 0.1 * before);
+    }
 }

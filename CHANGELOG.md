@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026.12.26 - v1.7.0 - Every record gets measured, and drums keep their attack
+## 2026.12.26 - v1.7.0 - Every record gets measured, and drums and snaps keep their attack
 
 * Picking a condition no longer turns off Match to this record. With Clean modern pressing, Light wear or Played-to-death 70s LP picked for a new project, nothing got measured, and Declick ran the old way: it repaired every sharp edge, music included. On songs with drums and close vocals that took 3 dB or more off three to six attacks in ten. A condition says how worn the record looks. It is measured on import now whatever you picked. A condition you saved yourself is still used as it is
 * Picking a condition in the Clean step or the Medium dialog keeps Declick from doing the same
@@ -8,6 +8,7 @@
 * The Declick card says so when Stand out by is at 0 on a record
 * IF YOU PICKED A CONDITION FOR A PROJECT YOU ALREADY HAVE, open it, press Match to this record in the Clean step and export it again. Projects keep their settings, so an update alone does not change them
 * Denoise is not taught the audience anymore. 1.6.0 said a quiet intro no longer passes for bare groove, and that was not true for every live record: a crowd between two songs holds still just as well. A crowd has next to nothing at 10 kHz and groove noise has plenty, so that is checked now
+* Declick leaves finger snaps, plucks and synths on one side alone. They start with an edge just like a click, and being on one side counted against them too, so their first spike went on every beat. They ring on for some milliseconds and dirt does not, so what comes right after a hit is compared with what came before it. Clicks are found as often as before. Very short synth blips, over within a millisecond, can still lose their edge
 * Declick gets a few more big ticks it took for music, the ones where the stylus is thrown one way and straight back, also with applause around them. It is a handful per record
 * `runout process --preset clean-modern` and the other two do what they always did, bit for bit, for scripts that count on it. `--preset auto` measures
 
