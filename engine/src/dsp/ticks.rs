@@ -1168,4 +1168,23 @@ mod tests {
         let gone = at.iter().filter(|a| off(&x[0], &clean[0], **a) < 0.1 * off(&dirty[0], &clean[0], **a)).count();
         assert!(gone >= 24, "{gone} of {}", at.len());
     }
+
+    /// The same tick with people clapping right after it. It does not tower over
+    /// those, but it is over too fast for a clap. The claps stay.
+    #[test]
+    fn a_brief_tick_goes_in_applause_too() {
+        let mut clean = quiet_music(RATE as usize * 6, RATE);
+        let at: Vec<usize> = (1..28).map(|k| k * 10007).collect();
+        at.iter().for_each(|a| (3..9).for_each(|k| add(&mut clean[0], *a + 150 * k, &clap(0.04))));
+        let bump = |t: f64| (-0.5 * (t / 16e-6).powi(2)).exp();
+        let tick = played(0.2, RATE, |t| bump(t) - bump(t - 56e-6));
+        let mut x = clean.to_vec();
+        at.iter().for_each(|a| add(&mut x[0], *a, &tick));
+        let dirty = x.clone();
+        process(&mut x, 0, &TickParams { treble: true, ..params() });
+        let gone = at.iter().filter(|a| off(&x[0], &clean[0], **a) < 0.1 * off(&dirty[0], &clean[0], **a)).count();
+        let claps = at.iter().filter(|a| off(&x[0], &clean[0], **a + 900) > 1e-5).count();
+        assert!(gone >= 24, "{gone} of {}", at.len());
+        assert!(claps <= 1, "{claps} claps touched");
+    }
 }

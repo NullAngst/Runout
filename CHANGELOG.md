@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026.12.26 - v1.7.0 - Every record gets measured, and drums keep their attack
+
+* Picking a condition no longer turns off Match to this record. With Clean modern pressing, Light wear or Played-to-death 70s LP picked for a new project, nothing got measured, and Declick ran the old way: it repaired every sharp edge, music included. On songs with drums and close vocals that took 3 dB or more off three to six attacks in ten. A condition says how worn the record looks. It is measured on import now whatever you picked. A condition you saved yourself is still used as it is
+* Picking a condition in the Clean step or the Medium dialog keeps Declick from doing the same
+* Batch measures each record too when you pick one of those conditions. Default settings is gone from the list for vinyl, since Match each record does everything it did and leaves the music alone
+* The Declick card says so when Stand out by is at 0 on a record
+* IF YOU PICKED A CONDITION FOR A PROJECT YOU ALREADY HAVE, open it, press Match to this record in the Clean step and export it again. Projects keep their settings, so an update alone does not change them
+* Denoise is not taught the audience anymore. 1.6.0 said a quiet intro no longer passes for bare groove, and that was not true for every live record: a crowd between two songs holds still just as well. A crowd has next to nothing at 10 kHz and groove noise has plenty, so that is checked now
+* Declick gets a few more big ticks it took for music, the ones where the stylus is thrown one way and straight back, also with applause around them. It is a handful per record
+* `runout process --preset clean-modern` and the other two do what they always did, bit for bit, for scripts that count on it. `--preset auto` measures
+
 ## 2026.12.25 - v1.6.0 - Tags on import, and loud music left alone
 
 * Import files uses the tags. Songs with a title or a track number come in as tracks, in track order, with their titles, numbers, artist, album, year and genre, the same as Import folder. A complete capture takes the artist and album from its tags. Only empty fields get filled in, so what you typed stays. `runout process` with single files does it too
