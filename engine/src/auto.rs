@@ -90,7 +90,7 @@ pub fn learn_noise(src: &SourceAudio) -> Option<denoise::NoiseProfile> {
     }
     let head = (rate * 25).min(src.frames);
     let tail_from = src.frames.saturating_sub(rate * 40);
-    let mut best: Option<(f32, usize)> = None;
+    let mut best: Option<(f32, denoise::NoiseProfile)> = None;
     let step = rate / 4;
     // a clip this short has too little in it to say what is music
     let clip = src.frames < rate * 30;
@@ -106,8 +106,11 @@ pub fn learn_noise(src: &SourceAudio) -> Option<denoise::NoiseProfile> {
         if db < -100.0 || zeros > win / 10 {
             return;
         }
-        if best.map(|b| db < b.0).unwrap_or(true) && (clip || levels.bare_at_edge(s, s + win)) {
-            best = Some((db, s));
+        if best.as_ref().is_some_and(|b| db >= b.0) || !(clip || levels.bare_at_edge(s, s + win)) {
+            return;
+        }
+        if let Some(n) = learn_noise_at(src, s, s + win).filter(|n| clip || groove_noise::hisses(n)) {
+            best = Some((db, n));
         }
     };
     let mut s = 0;
@@ -120,11 +123,11 @@ pub fn learn_noise(src: &SourceAudio) -> Option<denoise::NoiseProfile> {
         consider(s);
         s += step;
     }
-    if let Some((_, s)) = best {
-        return learn_noise_at(src, s, s + win);
+    if let Some((_, n)) = best {
+        return Some(n);
     }
     let (a, b) = levels.bare_anywhere()?;
-    learn_noise_at(src, a, b)
+    learn_noise_at(src, a, b).filter(groove_noise::hisses)
 }
 
 pub fn learn_noise_at(src: &SourceAudio, a: usize, b: usize) -> Option<denoise::NoiseProfile> {

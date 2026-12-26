@@ -405,6 +405,9 @@
           onchange={(v) => ch('Declick isolation', (c) => (c.declick.isolation_db = v))} />
         <label class="row" title="Dirt gives a click all the way up, a clap or a pick stops where the recording does. Leaves alone what stops short of 17 kHz. Auto turns it on when clicks on this record get that far; with a cartridge that rolls off sooner, leave it off, or clicks stay in."><input type="checkbox" checked={c.declick.treble ?? false} disabled={!c.declick.isolation_db}
           onchange={(e) => ch('Declick treble', (c) => (c.declick.treble = (e.target as HTMLInputElement).checked))} /> Only what goes past 17 kHz</label>
+        {#if vinyl && c.declick.enabled && !c.declick.isolation_db}
+          <p class="small attention">Stand out by is at 0, so this repairs every sharp edge, drums and consonants included. Match to this record sets it, or put it at 4 dB.</p>
+        {/if}
       </StageCard>
 
     {:else if st === 'decrackle'}

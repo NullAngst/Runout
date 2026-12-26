@@ -34,6 +34,14 @@ impl NoiseProfile {
         let p: f32 = self.mag.iter().skip(from).map(|m| m * m).sum::<f32>() * 2.0 / (FFT as f32 * wsum);
         10.0 * p.max(1e-20).log10()
     }
+
+    /// How loud it is per bin between two frequencies, dB. Only good for
+    /// comparing one band with another.
+    pub fn density(&self, from_hz: f32, to_hz: f32) -> f32 {
+        let bin = |hz: f32| ((hz * FFT as f32 / self.rate.max(1) as f32).round() as usize).min(self.mag.len());
+        let band = &self.mag[bin(from_hz)..bin(to_hz)];
+        10.0 * (band.iter().map(|m| m * m).sum::<f32>() / band.len().max(1) as f32).max(1e-20).log10()
+    }
 }
 
 pub fn hann(n: usize) -> Vec<f32> {

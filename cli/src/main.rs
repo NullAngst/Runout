@@ -38,7 +38,8 @@ USAGE
       --preset auto     vinyl: measure each album and set the stages from what
                         is there
       --preset NAME     condition preset: clean-modern, light-wear, worn-70s,
-                        cassette-clean, cassette-worn, ..., or a saved preset
+                        cassette-clean, cassette-worn, ..., or a saved preset.
+                        Used as it is, nothing is measured
       --split           split each file on the medium's split strategy
                         (silence for vinyl, the hiss floor for tape)
       --batch           treat each subfolder of PATH as its own album

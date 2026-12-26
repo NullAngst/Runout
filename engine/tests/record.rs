@@ -6,7 +6,7 @@ use runout_engine::audio::SourceAudio;
 use runout_engine::chain::{Chain, SourceFx};
 use runout_engine::dsp::loudness;
 use runout_engine::project::{Project, SourceKind};
-use runout_engine::{album_match, auto, batch, channel_balance, export, groove_noise, media, ops, render, rotation, tune};
+use runout_engine::{album_match, auto, batch, presets, channel_balance, export, groove_noise, media, ops, render, rotation, tune};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -174,6 +174,29 @@ fn an_intro_and_a_fade_are_not_bare_groove() {
     assert!(l.is_none_or(|l| l < -72.0), "learned the applause at {l:?} dBFS");
 }
 
+/// The audience between two songs: as steady as a groove, and far below the
+/// music. But hands and voices have next to nothing at 10 kHz.
+#[test]
+fn an_audience_is_not_bare_groove() {
+    let song = play(&Record { sides: vec![side(90.0, 45.0, 1)], left_db: 0.0, noise: 0.0002, lead_in: 0.0 });
+    let mut rng = Rng(8);
+    let mut x = song.read(0, song.frames as i64);
+    for c in 0..2 {
+        // two poles at 1.8 kHz
+        let (mut a, mut b) = (0.0, 0.0);
+        for i in 0..RATE as usize * 5 {
+            a += 0.21 * (rng.next() - a);
+            b += 0.21 * (a - b);
+            x[c][i] = (0.012 * b) as f32 + 0.0002 * rng.next() as f32;
+        }
+    }
+    let live = SourceAudio::from_planar(RATE, 24, &x);
+    let n = auto::learn_noise(&live);
+    assert!(n.is_none(), "learned the audience: {:?}", n.map(|n| (n.from_s, n.to_s, n.level_above(300.0))));
+    // selected by hand it is still learned: whoever does that knows
+    assert!(auto::learn_noise_at(&live, RATE as usize, RATE as usize * 3).is_some());
+}
+
 /// A synth in the middle has edges as sharp as dirt, and more of them.
 #[test]
 fn a_synth_is_not_crackle() {
@@ -260,6 +283,27 @@ fn matching_sets_the_stages_and_says_why() {
     assert_eq!(p.sources[0].fx.speed.captured, 45.0, "a complete capture takes its speed from the record");
     assert_eq!(p.sources[0].fx.speed.ratio(), 1.0, "and is not resampled for it");
     assert!(notes.contains("45.00 rpm") && notes.contains("1:10") && notes.contains("1.1 dB"), "{notes}");
+    // a condition says how worn it looks. It gets measured all the same
+    for c in presets::builtin().into_iter().filter(|c| c.family == media::Family::Vinyl) {
+        // picked in the Clean step, it goes on sparing the music
+        let mut own = presets::apply(&Chain::default(), &c);
+        presets::keep_sparing(&mut own, &Chain::default(), &c);
+        assert_eq!((own.declick.isolation_db, own.declick.threshold_db), (4.0, c.chain.declick.threshold_db), "{}", c.id);
+        presets::keep_sparing(&mut own, &p.chain, &c);
+        assert_eq!(own.declick.isolation_db, p.chain.declick.isolation_db, "{}: what was measured stays", c.id);
+        let mut q = Project::default();
+        let m = q.medium.preset.clone();
+        media::apply_to_project(&mut q, &m, Some(&c), None);
+        assert!(tune::on_arrival(&q), "{}", c.id);
+        let id = ops::add_source(&mut q, "a.wav", SourceKind::File, true, "Side A", &a);
+        tune::match_project(&mut q, id, &tune::measure(&a));
+        assert!(!q.chain.denoise.enabled && !q.chain.decrackle.enabled, "{}: there is nothing of that on it", c.id);
+        assert_eq!(q.chain.eq, c.chain.eq, "what cannot be measured stays");
+        q.sources.clear();
+        q.chain = c.chain.clone();
+        q.medium.condition = Some("somebody's own".into());
+        assert!(!tune::on_arrival(&q), "settings somebody saved are theirs");
+    }
     // a project somebody has set up by hand is left alone
     let mut own = Project::default();
     own.chain.declick.threshold_db = 15.0;
