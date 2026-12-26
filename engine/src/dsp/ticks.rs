@@ -20,6 +20,9 @@
 //!   no matter how loud the music is. Loud guitars throw up something that
 //!   just about passes for a big click several times a second. So the bigger
 //!   it is, the further it has to stand out.
+//! - Nothing rings after it. A snap, a pick or a synth starts with an edge like
+//!   a click and goes on for some milliseconds. After dirt, the music is as loud
+//!   as it was before.
 //! - It is not on the beat. The beater of a kick drum is as short as a click,
 //!   but it is in the middle, so both channels jump at once and the same way.
 
@@ -90,6 +93,26 @@ const BRIEF: f32 = 125e-6;
 const CLEAR: f32 = 3.5;
 const FAR: f32 = 12.0;
 const JUST_DB: f64 = 5.0;
+/// This much louder right after a hit than before it, in dB, and the hit set
+/// something ringing. Under RING_SHARE of the click it does not count.
+const RINGS_DB: f32 = 9.0;
+const RING_SHARE: f32 = 0.04;
+/// Where that is heard: a snap or a pick for some milliseconds, a synth for a
+/// handful of quick swings.
+const RINGS: [Ring; 2] = [
+    Ring { hz: (1500.0, 6000.0), after: (0.8e-3, 2.2e-3), half: 0.67e-3 },
+    Ring { hz: (2500.0, 8000.0), after: (0.3e-3, 0.9e-3), half: 0.5e-3 },
+];
+/// What it is compared with, in seconds from the hit. The calmer of the two
+/// counts, since a hit in the other wall may be in one of them.
+const RING_BEFORE: [(f64, f64); 2] = [(-5e-3, -0.8e-3), (-12e-3, -5e-3)];
+struct Ring {
+    hz: (f64, f64),
+    /// Seconds from the hit.
+    after: (f64, f64),
+    /// Reach of the filter that lets `hz` through, in seconds.
+    half: f64,
+}
 /// Time constants of the RIAA playback curve, in seconds.
 const RIAA: [f64; 3] = [3180e-6, 318e-6, 75e-6];
 /// Hits looked for, as (when, how wide, how tall) bumps in seconds from the
@@ -355,6 +378,8 @@ struct Hits {
     /// How far past its peak the longest of them goes, and before it.
     reach: usize,
     before: usize,
+    /// The filters of RINGS, one half of each, the middle first.
+    rings: [Vec<f32>; 2],
 }
 
 /// One of the KINDS at a sample rate.
@@ -453,7 +478,42 @@ impl Hits {
         let kinds: Vec<Expected> = KINDS.iter().map(|k| Expected::new(k, fs)).collect();
         let reach = kinds.iter().map(|k| k.n - k.before.min(k.n)).max().unwrap_or(0) + SHIFTS;
         let before = kinds.iter().map(|k| k.before).max().unwrap_or(0) + 1;
-        Hits { rise, shapes, riaa, kinds, reach, before }
+        let rings = RINGS.map(|r| {
+            let half = (r.half * fs).round() as usize;
+            (0..=half)
+                .map(|i| {
+                    let sinc = |hz: f64| if i == 0 { 2.0 * hz / fs } else { (std::f64::consts::TAU * hz / fs * i as f64).sin() / (std::f64::consts::PI * i as f64) };
+                    ((sinc(r.hz.1) - sinc(r.hz.0)) * (0.54 + 0.46 * (std::f64::consts::PI * i as f64 / half as f64).cos())) as f32
+                })
+                .collect()
+        });
+        Hits { rise, shapes, riaa, kinds, reach, before, rings }
+    }
+
+    /// Did the hit at `pos` with its peak at i set something ringing? By how much
+    /// louder it is right after than before, once the hit is taken out. By the
+    /// median, so that a crumb nearby does not count.
+    fn rings(&self, x: &[f32], i: usize, pos: usize, hit: &[f64], rate: u32) -> bool {
+        let at = |t: f64| (i as f64 + t * rate as f64).max(0.0) as usize;
+        let most = self.rings[0].len();
+        let from = at(RING_BEFORE[1].0).saturating_sub(most).min(pos);
+        let mut y = x[from..(at(RINGS[0].after.1) + most).min(x.len())].to_vec();
+        let click = take_out(&mut y, pos - from, hit, self);
+        self.rings.iter().zip(&RINGS).any(|(filter, r)| {
+            let half = filter.len() - 1;
+            let loud = |(a, b): (f64, f64)| {
+                let mut v: Vec<f32> = (at(a).max(from + half) - from..(at(b) - from).min(y.len().saturating_sub(half)))
+                    .map(|j| (filter[0] * y[j] + filter.iter().enumerate().skip(1).map(|(k, h)| h * (y[j - k] + y[j + k])).sum::<f32>()).abs())
+                    .collect();
+                let mid = v.len() / 2;
+                v.get(mid)?;
+                Some(*v.select_nth_unstable_by(mid, f32::total_cmp).1)
+            };
+            // nothing before it to compare with, at the start of a file
+            let (Some(after), Some(before)) = (loud(r.after), RING_BEFORE.into_iter().filter_map(loud).reduce(f32::min)) else { return false };
+            // what a repair leaves of a big pop in near silence is no ring
+            after > RING_SHARE * click.size && after > 10f32.powf(RINGS_DB / 20.0) * before
+        })
     }
 
     /// Samples of prediction error it takes to judge one position.
@@ -730,6 +790,9 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
                 }
                 let bar = RARE_BAR + RARE_PER_DB * (20.0 * top.max(1e-9).log10() - RARE_FROM_DB);
                 if stands < bar * sigma && company <= 0.5 * top {
+                    break;
+                }
+                if hits.rings(x, i, from + first, &hit, prm.rate) {
                     break;
                 }
                 return Some(Found { click: take_out(x, from + first, &hit, hits), treble_db });
