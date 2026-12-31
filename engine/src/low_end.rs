@@ -25,8 +25,9 @@ pub fn is_empty(a: &SourceAudio) -> bool {
         .iter()
         .chain([&PROGRAM_HZ])
         .map(|(lo, hi)| {
-            let mut f = biquad::butter_highpass(rate, *lo, 4);
-            f.extend(biquad::butter_lowpass(rate, *hi, 4));
+            // steep, or a deep voice counts as bass
+            let mut f = biquad::butter_highpass(rate, *lo, 8);
+            f.extend(biquad::butter_lowpass(rate, *hi, 8));
             (f, Vec::new())
         })
         .collect();
