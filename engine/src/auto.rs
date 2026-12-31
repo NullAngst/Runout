@@ -957,7 +957,8 @@ pub fn measure_wow(src: &SourceAudio, w: &crate::chain::Wow) -> WowResult {
 ///
 /// - the reference tone at the head of a tape (always, for tape media)
 /// - the wow curve when wow is on
-/// - the azimuth curve when azimuth is on
+/// - the azimuth curve when azimuth is on, or when a mono record is read from
+///   both walls
 /// - the best channel when channel mode is Best channel auto
 /// - digital errors for digital media, turning error repair on when any are found
 pub fn analyze_media(p: &mut crate::project::Project, sid: u64, a: &SourceAudio) -> Vec<String> {
@@ -985,6 +986,9 @@ pub fn analyze_media(p: &mut crate::project::Project, sid: u64, a: &SourceAudio)
         s.fx.analysis.wow_weighted_pct = r.weighted_pct;
         s.fx.analysis.set_wow(sid, r.track);
         notes.push(format!("{name}: {}", r.note));
+    }
+    if chain.channel_mode.both_walls() && a.channels == 2 && !chain.azimuth.enabled {
+        s.fx.analysis.set_azimuth(sid, Some(crate::mono_record::lag(a)));
     }
     if chain.azimuth.enabled && a.channels == 2 {
         let c = measure_azimuth(a);

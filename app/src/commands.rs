@@ -873,7 +873,7 @@ pub fn analyze(app: AppHandle, st: State<'_, App>, all: bool) -> R<()> {
                 let need = all
                     || an.missing()
                     || (c.wow.enabled && an.speed_curve.is_none())
-                    || (c.azimuth.enabled && an.azimuth_curve.is_none())
+                    || ((c.azimuth.enabled || c.channel_mode.both_walls()) && an.azimuth_curve.is_none())
                     || (c.channel_mode.enabled && c.channel_mode.mode == ChannelModeKind::BestAuto && an.best_channel.is_none())
                     || (c.digital && an.error_map.is_none() && !c.error_repair.enabled)
                     || (fam.is_tape() && an.tone.is_none() && an.is_empty());

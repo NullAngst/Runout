@@ -3,10 +3,11 @@
 //! holding up the project; applying is instant.
 
 use crate::audio::SourceAudio;
-use crate::chain::{Chain, Declick, Decrackle, Rumble, Speed};
+use crate::chain::{Chain, ChannelMode, ChannelModeKind, Declick, Decrackle, Rumble, Speed};
 use crate::channel_balance::{self, Bass};
 use crate::dsp::{declick, denoise::NoiseProfile, ticks};
-use crate::media::{Family, SideNaming};
+use crate::media::{Family, MediumPreset, SideNaming};
+use crate::mono_record::{self, Walls};
 use crate::project::Project;
 use crate::rotation::{self, Rotation};
 use crate::groove_noise::Levels;
@@ -31,6 +32,8 @@ pub struct Found {
     pub edges: f32,
     /// Clicks in the quietest music, and how many of those reach past 17 kHz.
     pub clicks: (usize, usize),
+    /// How the two walls line up, for a mono record.
+    pub walls: Option<Walls>,
 }
 
 impl Found {
@@ -49,6 +52,7 @@ pub fn measure(a: &SourceAudio) -> Found {
         clip_db: auto::detect_clipping(a),
         edges: edges(a, &levels),
         clicks: clicks(a, &levels),
+        walls: mono_record::measure(a),
     }
 }
 
@@ -138,6 +142,21 @@ pub fn set_balance(chain: &mut Chain, bass: Option<&Bass>) -> bool {
     chain.channel.balance_db = if b.left_db.abs() >= LEVEL_ENOUGH_DB { (b.left_db * 10.0).round() / 10.0 } else { 0.0 };
     chain.channel.enabled = chain.channel.swap || chain.channel.balance_db != 0.0 || chain.channel.azimuth_us != 0.0;
     true
+}
+
+/// A mono record is read from both walls of the groove. One that is not goes
+/// back to what its medium says.
+pub fn set_walls(chain: &mut Chain, medium: &MediumPreset, walls: Option<&Walls>) -> Option<String> {
+    let Some(w) = walls else {
+        if chain.channel_mode.both_walls() {
+            chain.channel_mode = medium.chain.channel_mode.clone();
+        }
+        return None;
+    };
+    chain.channel_mode = ChannelMode { enabled: true, mode: ChannelModeKind::BothWalls };
+    chain.channel.balance_db = (w.left_db * 10.0).round() / 10.0;
+    chain.channel.enabled = true;
+    Some("Both walls of the groove hold the same sound, so this is a mono recording: what is in one wall only is dirt and comes out. The export is mono.".into())
 }
 
 /// Point the side's speed at what the platter did.
@@ -259,7 +278,8 @@ pub fn on_arrival(p: &Project) -> bool {
 /// The whole thing on a project: the stages every track uses, from this side.
 pub fn match_project(p: &mut Project, sid: u64, f: &Found) -> Vec<String> {
     let mut chain = p.chain.clone();
-    let complete = p.medium.preset.side_naming == SideNaming::Complete;
+    let medium = p.medium.preset.clone();
+    let complete = medium.side_naming == SideNaming::Complete;
     let Some(s) = p.source_mut(sid) else { return Vec::new() };
     if let (true, Some(r)) = (complete, &f.rotation) {
         // it does not say what speed the records are for, so they do
@@ -268,6 +288,10 @@ pub fn match_project(p: &mut Project, sid: u64, f: &Found) -> Vec<String> {
     }
     let mut notes = f.rotation.as_ref().map(|r| rotation_notes(r, s.fx.speed.captured)).unwrap_or_default();
     s.fx.analysis.rotation = f.rotation.clone();
+    notes.extend(set_walls(&mut chain, &medium, f.walls.as_ref()));
+    if let Some(w) = &f.walls {
+        s.fx.analysis.set_azimuth(sid, Some(w.lag.clone()));
+    }
     notes.extend(apply(&mut chain, &mut s.fx.noise, f));
     p.chain = chain;
     notes

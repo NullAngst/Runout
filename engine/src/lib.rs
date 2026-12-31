@@ -19,6 +19,7 @@ pub mod import_tags;
 pub mod info_file;
 pub mod level;
 pub mod media;
+pub mod mono_record;
 pub mod ops;
 pub mod presets;
 pub mod project;
