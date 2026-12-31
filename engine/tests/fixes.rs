@@ -1,7 +1,8 @@
 //! One test per bug fixed after 1.2.0, named for what went wrong.
 
 use runout_engine::audio::{self, SourceAudio};
-use runout_engine::chain::{Chain, SourceFx, Speed};
+use runout_engine::chain::{Chain, LevelMode, SourceFx, Speed};
+use runout_engine::dsp::loudness;
 use runout_engine::project::{Join, Project, SourceKind};
 use runout_engine::{auto, batch, cuts, export, media, ops, render, tiles, verify};
 use std::path::{Path, PathBuf};
@@ -493,4 +494,36 @@ fn a_new_split_keeps_the_cuts() {
     assert_eq!(spans(cuts::within(&j, 0.0, 10.0)), [(8.0, 10.0)]);
     assert_eq!(spans(cuts::within(&j, 10.0, 40.0)), [(10.0, 12.0), (30.0, 31.0)]);
     assert!(cuts::within(&j, 12.0, 30.0).is_empty());
+}
+
+#[test]
+fn album_mode_gives_every_track_the_same_gain() {
+    let d = tmp("album");
+    // the second song is no louder but has one tall peak in it
+    let calm = sine(44100, 6.0, 440.0, 0.1);
+    let mut tall = calm.clone();
+    tall[100_000..100_040].iter_mut().for_each(|v| *v = 0.7);
+    wav(&d.join("a.wav"), 44100, &[calm.clone(), calm]);
+    wav(&d.join("b.wav"), 44100, &[tall.clone(), tall]);
+    let (mut p, s) = plain_project(&[&d.join("a.wav"), &d.join("b.wav")], &d.join("out"));
+    p.chain.level.enabled = true;
+    p.chain.level.mode = LevelMode::Album;
+    p.chain.level.target_lufs = -10.0;
+    run(&mut p, &s).unwrap();
+    let g: Vec<f32> = p.tracks.iter().map(|t| p.gain_for(t).gain_db).collect();
+    assert_eq!(g[0], g[1], "{g:?}");
+    assert!(g[0] < 7.0, "the peak decides: {g:?}");
+    // track by track, the calm one goes up all the way
+    p.chain.level.mode = LevelMode::Track;
+    assert!(p.gain_for(&p.tracks[0]).gain_db > g[0] + 1.0);
+}
+
+#[test]
+fn a_mono_file_counts_on_both_speakers() {
+    let x = sine(48000, 5.0, 1000.0, 0.1);
+    let (mono, _) = loudness::measure(&[x.clone()], 48000);
+    let (stereo, _) = loudness::measure(&[x.clone(), x.clone()], 48000);
+    assert!((mono.integrated - stereo.integrated).abs() < 0.05, "{} and {}", mono.integrated, stereo.integrated);
+    let whole = loudness::integrated(&SourceAudio::from_planar(48000, 24, &[x])).unwrap();
+    assert!((whole - mono.integrated).abs() < 0.05, "{whole}");
 }

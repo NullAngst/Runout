@@ -10,6 +10,8 @@
 * Match to this record judges the surface noise at the loudness the record ends up at. A quiet one gets turned up, by leveling or at the amp, and its noise with it, so noise it called too quiet to hear was not. Next to a voice alone Denoise goes on sooner than under a band
 * When nothing is recorded under 50 Hz, like on spoken word, Match raises the rumble filter from 20 to 45 Hz
 * Listen to removed plays the dirt that was in one wall only, too
+* Album mode gives every track the same gain. When one song's peaks ran into the limiter cap, only that song was held back, and the levels between songs changed after all. Now the tallest peak on the album decides for all of them
+* Mono files are measured the way they play, on both speakers. They read 3 dB low and came out 3 dB louder than stereo ones. EXPECT NEW MONO EXPORTS WITH LEVELING ON TO BE 3 dB QUIETER THAN OLD ONES
 * `runout analyze` says whether a record is mono
 * Projects keep their settings. FOR ONE YOU ALREADY HAVE, press Match to this record in the Clean step and export it again
 

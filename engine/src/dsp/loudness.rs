@@ -1,6 +1,6 @@
 //! BS.1770 loudness measurement via the ebur128 crate.
 
-use ebur128::{EbuR128, Mode};
+use ebur128::{Channel, EbuR128, Mode};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -16,13 +16,22 @@ pub struct Loudness {
 }
 
 pub fn meter(channels: u32, rate: u32) -> Option<EbuR128> {
-    EbuR128::new(channels, rate, Mode::I | Mode::LRA | Mode::TRUE_PEAK | Mode::SAMPLE_PEAK | Mode::M | Mode::S).ok()
+    on_two_speakers(EbuR128::new(channels, rate, Mode::I | Mode::LRA | Mode::TRUE_PEAK | Mode::SAMPLE_PEAK | Mode::M | Mode::S).ok()?)
+}
+
+/// A mono file comes out of both speakers, so it counts twice. Otherwise it reads
+/// 3 dB low and ends up that much louder than a stereo one.
+fn on_two_speakers(mut m: EbuR128) -> Option<EbuR128> {
+    if m.channels() == 1 {
+        m.set_channel(0, Channel::DualMono).ok()?;
+    }
+    Some(m)
 }
 
 /// Integrated loudness of a whole recording, LUFS, a stretch at a time. None
 /// when it is silent.
 pub fn integrated(a: &crate::audio::SourceAudio) -> Option<f32> {
-    let mut m = EbuR128::new(a.channels as u32, a.rate, Mode::I).ok()?;
+    let mut m = on_two_speakers(EbuR128::new(a.channels as u32, a.rate, Mode::I).ok()?)?;
     let block = a.rate as usize * 10;
     for at in (0..a.frames).step_by(block) {
         let to = (at + block).min(a.frames);
