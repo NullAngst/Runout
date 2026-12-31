@@ -688,6 +688,7 @@ pub fn describe_chain(c: &crate::chain::Chain, fx: &crate::chain::SourceFx) -> S
         v.push(
             match c.channel_mode.mode {
                 crate::chain::ChannelModeKind::MonoSum => "mono sum",
+                crate::chain::ChannelModeKind::BothWalls => "mono, both groove walls",
                 crate::chain::ChannelModeKind::MonoLeft => "mono, left channel",
                 crate::chain::ChannelModeKind::MonoRight => "mono, right channel",
                 _ => "mono, best channel",

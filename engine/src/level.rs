@@ -14,18 +14,26 @@ pub struct Gain {
     pub short_db: f32,
 }
 
-/// Gain for one track. `album_lufs` is used in album mode.
-pub fn gain_for(level: &Level, before: &Loudness, album_lufs: Option<f32>) -> Gain {
+/// What album mode goes by: how loud the album is, and its highest true peak.
+#[derive(Clone, Copy, Debug)]
+pub struct Album {
+    pub lufs: f32,
+    pub true_peak: f32,
+}
+
+/// Gain for one track. `album` is used in album mode, where every track gets the
+/// same: the one the loudest peak of them all allows.
+pub fn gain_for(level: &Level, before: &Loudness, album: Option<Album>) -> Gain {
     if !level.enabled || before.integrated <= -70.0 {
         return Gain::default();
     }
-    let reference = match (level.mode, album_lufs) {
-        (LevelMode::Album, Some(a)) if a > -70.0 => a,
-        _ => before.integrated,
+    let (reference, peak) = match (level.mode, album) {
+        (LevelMode::Album, Some(a)) if a.lufs > -70.0 => (a.lufs, a.true_peak.max(before.true_peak)),
+        _ => (before.integrated, before.true_peak),
     };
     let want = level.target_lufs - reference;
     // The limiter may take off at most max_gr_db from the highest true peak.
-    let allowed = level.ceiling_dbtp + level.max_gr_db.max(0.0) - before.true_peak;
+    let allowed = level.ceiling_dbtp + level.max_gr_db.max(0.0) - peak;
     let g = want.min(allowed);
     Gain { gain_db: g, short_db: (want - g).max(0.0) }
 }

@@ -291,12 +291,19 @@ pub fn auto_decrackle(src: &SourceAudio, chain: &mut Chain) {
 pub fn auto_rumble(src: &SourceAudio, chain: &mut Chain) {
     let r = rumble_ratio(src);
     chain.rumble.enabled = true;
-    chain.rumble.freq_hz = if r > 0.0 { 30.0 } else { 20.0 };
+    chain.rumble.freq_hz = if crate::low_end::is_empty(src) {
+        tune::NO_BASS_HZ
+    } else if r > 0.0 {
+        30.0
+    } else {
+        20.0
+    };
     chain.rumble.slope_db_oct = if r > 0.0 { 36 } else { 24 };
 }
 
-pub fn auto_denoise(fx: &SourceFx, chain: &mut Chain) {
-    tune::set_denoise(chain, fx.noise.as_ref());
+pub fn auto_denoise(src: &SourceAudio, fx: &SourceFx, chain: &mut Chain) {
+    let up = tune::lift(chain, crate::dsp::loudness::integrated(src));
+    tune::set_denoise(chain, fx.noise.as_ref(), up, crate::low_end::is_empty(src));
 }
 
 /// Split threshold: 10 dB above the surface noise between songs.
@@ -957,7 +964,8 @@ pub fn measure_wow(src: &SourceAudio, w: &crate::chain::Wow) -> WowResult {
 ///
 /// - the reference tone at the head of a tape (always, for tape media)
 /// - the wow curve when wow is on
-/// - the azimuth curve when azimuth is on
+/// - the azimuth curve when azimuth is on, or when a mono record is read from
+///   both walls
 /// - the best channel when channel mode is Best channel auto
 /// - digital errors for digital media, turning error repair on when any are found
 pub fn analyze_media(p: &mut crate::project::Project, sid: u64, a: &SourceAudio) -> Vec<String> {
@@ -985,6 +993,9 @@ pub fn analyze_media(p: &mut crate::project::Project, sid: u64, a: &SourceAudio)
         s.fx.analysis.wow_weighted_pct = r.weighted_pct;
         s.fx.analysis.set_wow(sid, r.track);
         notes.push(format!("{name}: {}", r.note));
+    }
+    if chain.channel_mode.both_walls() && a.channels == 2 && !chain.azimuth.enabled {
+        s.fx.analysis.set_azimuth(sid, Some(crate::mono_record::lag(a)));
     }
     if chain.azimuth.enabled && a.channels == 2 {
         let c = measure_azimuth(a);

@@ -18,15 +18,15 @@ It ships as an AppImage, built by GitHub Actions. There is also a headless `runo
 
 1. DC offset removal (always on, analog only)
 2. Speed and pitch, plus wow and flutter (rpm, cm/s or ips; a deck's speed error, a reference tone or a known track length; wow tracked from recorded hum or a test tone)
-3. Azimuth, static or tracked (tape)
-4. Channel mode: stereo, mono sum, one channel, or best channel auto
+3. Azimuth, static or tracked (tape, and the two walls of a mono record)
+4. Channel mode: stereo, mono sum, one channel, best channel auto, or both walls for mono records
 5. Playback EQ correction (cassette 120 and 70 us, reel NAB and IEC, 78 curves, custom)
 6. DNR: noise reduction decode, B-type or dbx II (tape)
 7. Rumble filter, called High-pass for tape. For records it can also fold the deep bass to mono, where only warp and rumble differ between the channels
 8. Hum and buzz (50, 60 or 59.94 Hz and harmonics, detected automatically)
 9. Dropout repair (tape)
 10. Declick (looks for a stylus hitting dirt, as the RIAA curve plays it, against what the music and the other channel predict; subtracts the click and leaves guitars, drums and applause alone)
-11. Decrackle (same idea, tuned for dense tiny ticks)
+11. Decrackle (for dense tiny ticks; leaves alone what is in both channels alike, like a voice in the middle)
 12. Manual repair (select a region, or paint a band on the spectrogram)
 13. Declip (off unless clipping is found)
 14. Denoise (spectral subtraction, profile learned from bare groove or a stretch of plain hiss; off when there is none)
@@ -39,7 +39,7 @@ Digital media get their own short chain: error repair, de-emphasis, manual repai
 
 **Match to this record** measures a record and sets these stages from what is there; see Record notes. Every stage has an Auto button where one makes sense. Any track can get its own settings. A/B switches between original and processed at the same playhead, and Listen to removed plays only what the chain took out. If you hear music in it, a setting is too aggressive.
 
-**Level.** Off by default: every track plays and exports at its captured level, with no gain and no limiter. Switch it on in the Level step and each track is measured in LUFS (ITU-R BS.1770), gained to a target (-14 LUFS to start with) and run through a 4x oversampled true-peak limiter with a hard ceiling (-1.0 dBTP). The limiter may take at most 3 dB off a peak by default; a track that needs more stops short of the target instead of getting squashed, and the report flags it. Track mode or album mode. For a live recording, album mode is the one that keeps the crowd at the same level from song to song.
+**Level.** Off by default: every track plays and exports at its captured level, with no gain and no limiter. Switch it on in the Level step and each track is measured in LUFS (ITU-R BS.1770), gained to a target (-14 LUFS to start with) and run through a 4x oversampled true-peak limiter with a hard ceiling (-1.0 dBTP). The limiter may take at most 3 dB off a peak by default; a track that needs more stops short of the target instead of getting squashed, and the report flags it. Track mode or album mode. In album mode every track gets the same gain, as much as the tallest peak on the album allows. For a live recording, that is the one that keeps the crowd at the same level from song to song. A mono file counts on both speakers, since it plays on both.
 
 **Export.** Tagged FLAC per track into `~/Music/Runout`, laid out by the project's kind:
 
@@ -124,13 +124,16 @@ Deck profiles live in Settings. Measure fills one in from the open project: capt
 - **Complete capture.** I record a whole release in Audacity, cut the gaps at the flips and record changes, and import one big file. For that, pick Complete Capture - Vinyl as the medium, or press **Complete capture** in the Import section. Nothing gets called Side A, it arrives as one track, and the info file takes the speed off the record. The next new project starts out the same way.
 - **Match to this record** sets the stages by measuring instead of guessing. It runs by itself on the first raw capture or import of a new vinyl project, unless you changed the settings first or picked a condition you saved yourself. The conditions that come with Runout do not stop it: they say how worn the record looks, and it still gets measured. The button in the Clean step runs it any time. It lists what it found, and everything it sets is yours to change after. When a record comes in several files, like a folder of songs, it measures all of them and goes by what most of them say, since one song is not the record. That takes a few seconds per song.
   - *Speed.* No record is perfectly flat, and the warp repeats once per turn, so it says how fast the platter ran. It is only reported. Auto on the Speed card corrects it, since that means resampling. A very flat record gives no reading.
+  - *Mono records.* When both channels hold the same sound, it is a mono recording, and it gets read from both walls of the groove. See below.
   - *Balance.* Records are cut with deep bass in the middle, so a level difference there comes from the cartridge or the preamp.
-  - *Surface noise.* Learned from bare groove: a lead-in, a run-out, or a gap of 0.15 s or more anywhere, far below the music and holding still. A fade or a quiet intro does not count, and neither does an audience, which has next to nothing at 10 kHz. A live record cut tight has none, and then Denoise stays off, because learning from the audience takes the audience out of everything. If you know where there is some, select it and press Learn.
+  - *Surface noise.* Learned from bare groove: a lead-in, a run-out, or a gap of 0.15 s or more anywhere, far below the music and holding still. A fade or a quiet intro does not count, and neither does an audience, which has next to nothing at 10 kHz. A live record cut tight has none, and then Denoise stays off, because learning from the audience takes the audience out of everything. If you know where there is some, select it and press Learn. How much Denoise takes off depends on how loud the noise ends up: a quiet record gets turned up, by leveling or at the amp, and its noise with it. Next to a voice alone it is easier to hear than under a band, so there it goes on sooner.
+  - *Rumble.* When there is nothing recorded under 50 Hz, like on spoken word, the rumble filter goes up from 20 to 45 Hz.
   - *Clicks.* Declick is set to spare the music. Decrackle only goes on for a record that crackles all the way through, in one channel or the other. Sharp edges in both at once are a synth or a drum.
 - **Declick, Stand out by.** How far a click has to stand above what is around it, 4 dB to start with. The louder a click is, the further it has to stand out over the noise, since real ones get rarer the louder they are and loud guitars do not. A jump in both channels at once is usually a drum: in the middle of loud music it has to stand out twice as far, and when both go the same way, eight times. A hit that sets something ringing is left alone, since a snap or a pluck does that and dirt does not. The price: a small click right under a loud guitar is left in, where it is also hardest to hear. Lower it for more, or set it to 0 to repair every edge like older versions did. AT 0 IT TAKES THE TOP OFF DRUMS AND CONSONANTS. If Hear only what is removed plays music, turn it up.
 - **Declick, Only what goes past 17 kHz.** Dirt hits the stylus long after the recording was made, so its click goes all the way up. A clap or a pick stops where the recording stops, often around 16 kHz. With this on, Declick leaves alone what stops short, and Stand out by can come down to 3 dB. It only works when your cartridge gets that far: Match to this record checks the clicks and turns it on if they do. LEAVE IT OFF WITH A CARTRIDGE THAT ROLLS OFF SOONER, or real clicks stay in.
 - **Flips.** Every side has a warp of its own, so where the pattern changes, the record was turned over or changed. Those spots are marked on the timeline and listed in the Split step. They split nothing. Needs about 8 turns of each side, and sides warped enough to tell apart.
-- **Mono LP** sums the channels by default, which cancels the vertical noise a mono groove cannot carry. Best channel auto is there for a record with one worn wall.
+- **Mono records, both walls.** A mono record has the same sound in both walls of the groove, and most clicks hit only one of them. So Runout goes through it spot by spot and takes out of the sum whatever moves along with the difference between the channels. Where the left wall is dirty, the right one is what you hear, and the other way around. Nothing that is in both can get lost. Declick and Decrackle ask both walls too: a T or a K starts as sharp as a click, but it is in both alike, so it stays. Match to this record turns this on when it finds a mono recording, on any vinyl medium, and Auto on the Channel mode card does the same. It also lines the walls up first, since a cartridge that sits a hair crooked hears one of them some microseconds late, and that drifts as the arm swings in. The export is a mono file. DO NOT PICK IT FOR A STEREO RECORD: what differs between the channels is music there, and it takes that out. Dirt that hits both walls the same way stays in, and so does distortion from wear.
+- **Mono LP** as a medium starts with the plain sum of the channels, which cancels the vertical noise a mono groove cannot carry. Match to this record switches it to both walls. Best channel auto is there for a record with one worn wall.
 - **78s need a wider stylus than LPs.** A 78 played with an LP stylus rides the groove bottom and sounds awful no matter what the software does. The 78 preset offers 78.26, 77.92, 78 and 80 rpm plus custom, heavier declick and decrackle, best channel mono, the band limit on, and playback EQ correction from RIAA to the record's own curve.
 
 ### S/PDIF and bit-perfect capture
@@ -292,7 +295,7 @@ Nothing builds or releases on a push or a tag push. Pushes to main and pull requ
 1. Add an entry for the release at the top of `CHANGELOG.md`, since the build uses the newest entry as the release notes.
 2. Bump the version in `package.json`, `app/tauri.conf.json` and the three `Cargo.toml` files (engine, app, cli), so builds from source say it too. The workflow sets it from the tag either way.
 3. On GitHub, go to Releases and press Draft a new release.
-4. Under Choose a tag, type a new tag like `v1.7.0` and pick Create new tag on publish.
+4. Under Choose a tag, type a new tag like `v1.8.0` and pick Create new tag on publish.
 5. Give it a title and publish it. The notes can stay empty; the build fills them in.
 6. Go to Actions and click the Build AppImage workflow.
 7. Press Run workflow, pick the tag you just made under "Use workflow from", and run it.

@@ -15,7 +15,7 @@ use crate::analysis::{EventKind, TapeAnalysis};
 use crate::audio::SourceAudio;
 use crate::dsp::nr::NrKind;
 use crate::dsp::tape_eq::{self, Curve};
-use crate::dsp::{azimuth, biquad, declick, denoise, dropout, nr, resample, ticks};
+use crate::dsp::{azimuth, biquad, both_walls, declick, denoise, dropout, nr, resample, ticks};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -226,6 +226,8 @@ pub enum ChannelModeKind {
     MonoRight,
     /// Analyze picks: the clearly better channel, or the sum when they are close.
     BestAuto,
+    /// A mono record: at every spot, what the two groove walls agree on.
+    BothWalls,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -236,6 +238,10 @@ pub struct ChannelMode {
 }
 
 impl ChannelMode {
+    pub fn both_walls(&self) -> bool {
+        self.enabled && self.mode == ChannelModeKind::BothWalls
+    }
+
     /// Output channel count for a source with `src_ch` channels.
     pub fn out_channels(&self, src_ch: usize) -> usize {
         if self.enabled && src_ch == 2 && self.mode != ChannelModeKind::Stereo {
@@ -651,6 +657,16 @@ fn mono_of(buf: &[Vec<f32>], mode: ChannelModeKind, best: Option<u8>) -> Vec<f32
     }
 }
 
+fn balance(buf: &mut [Vec<f32>], tools: &ChannelTools) {
+    let b = tools.balance_db;
+    if tools.enabled && b != 0.0 {
+        let gl = 10f32.powf(-b / 40.0);
+        let gr = 10f32.powf(b / 40.0);
+        buf[0].iter_mut().for_each(|v| *v *= gl);
+        buf[1].iter_mut().for_each(|v| *v *= gr);
+    }
+}
+
 fn manual_repairs(c: &mut [f32], repairs: &[(i64, i64, Option<(f32, f32)>)], rate: u32, order: usize) {
     for &(s, e, band) in repairs {
         let s = s.max(0) as usize;
@@ -821,10 +837,14 @@ pub fn render(req: &RenderReq) -> RenderOut {
         biquad::run_cascade(&mut f, c);
     });
 
-    // 3. azimuth (tape): line the right channel up with the left
-    if ch.azimuth.enabled && buf.len() == 2 {
+    // 3. azimuth (tape, and the walls of a mono record): line the right channel
+    // up with the left
+    let both_walls = ch.channel_mode.both_walls() && buf.len() == 2;
+    if (ch.azimuth.enabled || both_walls) && buf.len() == 2 {
         let curve = req.fx.analysis.azimuth();
         let tracked = match ch.azimuth.mode {
+            // it drifts as the arm swings in
+            _ if both_walls && !ch.azimuth.enabled => curve,
             AzimuthMode::Static => None,
             AzimuthMode::Tracked => curve,
             AzimuthMode::Auto => curve.filter(|c| !c.is_static()),
@@ -837,6 +857,7 @@ pub fn render(req: &RenderReq) -> RenderOut {
             }
             None => {
                 let us = match (ch.azimuth.mode, curve) {
+                    _ if !ch.azimuth.enabled => 0.0,
                     (AzimuthMode::Auto, Some(c)) => c.mean(),
                     _ => ch.azimuth.static_us,
                 };
@@ -849,18 +870,27 @@ pub fn render(req: &RenderReq) -> RenderOut {
     }
 
     // 4. channel mode: mono sum, one channel, or the better one
-    if ch.channel_mode.enabled && buf.len() == 2 && ch.channel_mode.mode != ChannelModeKind::Stereo {
-        let m = mono_of(&buf, ch.channel_mode.mode, req.fx.analysis.best_channel);
-        buf = vec![m];
+    let want_pre = req.want_pre || req.want_removed;
+    let mut pre = None;
+    let mut diff = None;
+    if both_walls {
+        balance(&mut buf, &ch.channel);
+        // to compare with, the plain sum: the dirt that goes here is heard
+        // in Removed as well
+        pre = want_pre.then(|| vec![mono_of(&buf, ChannelModeKind::MonoSum, None)]);
+        let (sum, d) = both_walls::merge(&buf[0], &buf[1], a, rate);
+        buf = vec![sum];
+        diff = Some(d);
+    } else if ch.channel_mode.enabled && buf.len() == 2 && ch.channel_mode.mode != ChannelModeKind::Stereo {
+        buf = vec![mono_of(&buf, ch.channel_mode.mode, req.fx.analysis.best_channel)];
     }
-
-    let pre = if req.want_pre || req.want_removed { Some(buf.clone()) } else { None };
+    let pre = pre.or_else(|| want_pre.then(|| buf.clone()));
 
     // 5. playback EQ correction
     if ch.playback_eq.enabled {
         let sections = tape_eq::correction(fs, &ch.playback_eq.from.curve, &ch.playback_eq.to.curve);
         if !sections.is_empty() {
-            buf.par_iter_mut().for_each(|c| {
+            buf.par_iter_mut().chain(diff.par_iter_mut()).for_each(|c| {
                 let mut s = sections.clone();
                 biquad::run_cascade(&mut s, c);
             });
@@ -929,7 +959,7 @@ pub fn render(req: &RenderReq) -> RenderOut {
 
     // drop the run-up: from here on the buffer starts at start - pad
     let (a, total, pre) = if warm > 0 {
-        buf.iter_mut().for_each(|c| {
+        buf.iter_mut().chain(diff.iter_mut()).for_each(|c| {
             c.drain(..warm);
         });
         let pre = pre.map(|mut p| {
@@ -996,7 +1026,11 @@ pub fn render(req: &RenderReq) -> RenderOut {
             passes: 2,
         };
         let found: Vec<Vec<declick::Click>> = if dc.isolation_db > 0.0 {
-            ticks::process(&mut buf, a, &ticks::TickParams { threshold_db: p.threshold_db, max_len: p.max_len, order, isolation_db: dc.isolation_db.min(24.0), treble: dc.treble, rate })
+            let p = ticks::TickParams { threshold_db: p.threshold_db, max_len: p.max_len, order, isolation_db: dc.isolation_db.min(24.0), treble: dc.treble, rate };
+            match &diff {
+                Some(d) => vec![ticks::process_mono_record(&mut buf[0], d, a, &p)],
+                None => ticks::process(&mut buf, a, &p),
+            }
         } else {
             buf.par_iter_mut().map(|c| declick::process(c, a, &p)).collect()
         };
@@ -1004,6 +1038,16 @@ pub fn render(req: &RenderReq) -> RenderOut {
             hits.extend(found.iter().map(|k| ClickHit { pos: a + k.pos as i64, len: k.len as u32, size: k.size, crackle: false }));
         }
     }
+
+    // What is alike in both walls was cut into them: all of it on a mono record,
+    // a voice or a drum in the middle on a stereo one. Decrackle goes by that
+    // wherever Declick spares the music.
+    let shared: Option<(Vec<f32>, Vec<f32>)> = match (&buf[..], diff) {
+        _ if !dk.enabled => None,
+        ([x], Some(d)) => Some((x.clone(), d)),
+        ([l, r], _) if dc.enabled && dc.isolation_db > 0.0 => Some(l.iter().zip(r).map(|(l, r)| (0.5 * (l + r), 0.5 * (l - r))).unzip()),
+        _ => None,
+    };
 
     buf.par_iter_mut()
         .zip(per_ch.par_iter_mut())
@@ -1015,7 +1059,15 @@ pub fn render(req: &RenderReq) -> RenderOut {
                     order: (order * 2 / 3).max(12),
                     passes: 1,
                 };
+                let before = shared.as_ref().map(|_| c.clone());
                 for k in declick::process(c, a, &p) {
+                    if let (Some((x, d)), Some(before)) = (&shared, &before) {
+                        if both_walls::alike(x, d, k.pos + k.len / 2, rate) {
+                            let at = k.pos..(k.pos + k.len).min(before.len());
+                            c[at.clone()].copy_from_slice(&before[at]);
+                            continue;
+                        }
+                    }
                     hits.push(ClickHit { pos: a + k.pos as i64, len: k.len as u32, size: k.size, crackle: true });
                 }
             }
@@ -1059,13 +1111,7 @@ pub fn render(req: &RenderReq) -> RenderOut {
         if d.abs() > 1e-3 {
             buf[1] = resample::frac_delay(&buf[1], d);
         }
-        let b = ch.channel.balance_db;
-        if b != 0.0 {
-            let gl = 10f32.powf(-b / 40.0);
-            let gr = 10f32.powf(b / 40.0);
-            buf[0].iter_mut().for_each(|v| *v *= gl);
-            buf[1].iter_mut().for_each(|v| *v *= gr);
-        }
+        balance(&mut buf, &ch.channel);
     }
 
     // 17. EQ

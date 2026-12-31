@@ -26,6 +26,7 @@
 //! - It is not on the beat. The beater of a kick drum is as short as a click,
 //!   but it is in the middle, so both channels jump at once and the same way.
 
+use super::both_walls;
 use super::declick::{clean_fit, Click};
 use super::lpc;
 
@@ -189,12 +190,18 @@ const AGAINST: usize = 1;
 /// the clicks go back up. No cartridge puts much of a click above that, and it
 /// makes a record come out the same at every sample rate.
 pub fn process(ch: &mut [Vec<f32>], abs0: i64, prm: &TickParams) -> Vec<Vec<Click>> {
-    search(ch, abs0, prm).into_iter().map(|v| v.into_iter().map(|f| f.click).collect()).collect()
+    search(ch, None, abs0, prm).into_iter().map(|v| v.into_iter().map(|f| f.click).collect()).collect()
+}
+
+/// The same for a mono record: `x` is what its two walls have in common, `diff`
+/// what they do not. What hits both walls alike was cut into them.
+pub fn process_mono_record(x: &mut Vec<f32>, diff: &[f32], abs0: i64, prm: &TickParams) -> Vec<Click> {
+    search(std::slice::from_mut(x), Some(diff), abs0, prm).into_iter().flatten().map(|f| f.click).collect()
 }
 
 /// How many clicks there are in `ch`, and how many of those go on past 17 kHz.
 pub fn past_17k(ch: &[Vec<f32>], abs0: i64, prm: &TickParams) -> (usize, usize) {
-    let found = search(&mut ch.to_vec(), abs0, &TickParams { treble: false, ..*prm });
+    let found = search(&mut ch.to_vec(), None, abs0, &TickParams { treble: false, ..*prm });
     let all: Vec<Found> = found.into_iter().flatten().collect();
     (all.len(), all.iter().filter(|f| f.treble_db > FULL_DB).count())
 }
@@ -206,17 +213,18 @@ struct Found {
     treble_db: f64,
 }
 
-fn search(ch: &mut [Vec<f32>], abs0: i64, prm: &TickParams) -> Vec<Vec<Found>> {
+fn search(ch: &mut [Vec<f32>], diff: Option<&[f32]>, abs0: i64, prm: &TickParams) -> Vec<Vec<Found>> {
     let step = ((prm.rate as f64 / 48000.0).round() as usize).max(1);
     if step == 1 {
-        return at_rate(ch, abs0, prm);
+        return at_rate(ch, diff, abs0, prm);
     }
     let first = (-abs0).rem_euclid(step as i64) as usize;
     let filter = Between::new(step);
     let low: Vec<Vec<f32>> = ch.iter().map(|x| filter.down(x, first)).collect();
     let mut clean = low.clone();
     let p = TickParams { rate: prm.rate / step as u32, max_len: (prm.max_len / step).max(1), order: (prm.order / step).max(24), ..*prm };
-    let found = at_rate(&mut clean, (abs0 + first as i64) / step as i64, &p);
+    let diff = diff.map(|d| filter.down(d, first));
+    let found = at_rate(&mut clean, diff.as_deref(), (abs0 + first as i64) / step as i64, &p);
     for ((x, low), clean) in ch.iter_mut().zip(&low).zip(&clean) {
         filter.take_out(x, first, low, clean);
     }
@@ -272,11 +280,11 @@ impl Between {
     }
 }
 
-fn at_rate(ch: &mut [Vec<f32>], abs0: i64, prm: &TickParams) -> Vec<Vec<Found>> {
+fn at_rate(ch: &mut [Vec<f32>], diff: Option<&[f32]>, abs0: i64, prm: &TickParams) -> Vec<Vec<Found>> {
     let pair = ch.len() == 2 && ch[0].len() == ch[1].len();
     if pair && ch[0] == ch[1] {
         // a mono file with two channels: it has to stay one
-        let found = one_channel(&mut ch[0], None, abs0, prm);
+        let found = one_channel(&mut ch[0], None, None, abs0, prm);
         ch[1] = ch[0].clone();
         return vec![found.clone(), found];
     }
@@ -286,14 +294,14 @@ fn at_rate(ch: &mut [Vec<f32>], abs0: i64, prm: &TickParams) -> Vec<Vec<Found>> 
     let order: Vec<usize> = if pair { vec![0, 1, 0] } else { (0..ch.len()).collect() };
     for i in order {
         let mut x = std::mem::take(&mut ch[i]);
-        found[i].extend(one_channel(&mut x, if pair { Some(&ch[1 - i]) } else { None }, abs0, prm));
+        found[i].extend(one_channel(&mut x, if pair { Some(&ch[1 - i]) } else { None }, diff, abs0, prm));
         found[i].sort_by_key(|f| f.click.pos);
         ch[i] = x;
     }
     found
 }
 
-fn one_channel(x: &mut [f32], other: Option<&Vec<f32>>, abs0: i64, prm: &TickParams) -> Vec<Found> {
+fn one_channel(x: &mut [f32], other: Option<&Vec<f32>>, diff: Option<&[f32]>, abs0: i64, prm: &TickParams) -> Vec<Found> {
     let n = x.len();
     let p = prm.order;
     if n < FRAME / 2 + 2 * p {
@@ -341,7 +349,7 @@ fn one_channel(x: &mut [f32], other: Option<&Vec<f32>>, abs0: i64, prm: &TickPar
                 let found = [(strict, false), (among, true)]
                     .into_iter()
                     .filter(|(around, _)| l[i] >= need * around)
-                    .find_map(|(around, row)| heal(x, other, fr, &hits, *view, i, l[i] / need, around, row, company, prm));
+                    .find_map(|(around, row)| heal(x, other, diff, fr, &hits, *view, i, l[i] / need, around, row, company, prm));
                 let Some(f) = found else { continue };
                 let c = f.click;
                 // the click is not evidence against its neighbours any more
@@ -694,7 +702,7 @@ fn proof(len: usize, rate: u32) -> f32 {
 /// within a millisecond or so are taken out one after the other and judged
 /// together.
 #[allow(clippy::too_many_arguments)]
-fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: usize, i: usize, limit: f32, around: f32, row: bool, company: f32, prm: &TickParams) -> Option<Found> {
+fn heal(x: &mut [f32], other: Option<&Vec<f32>>, diff: Option<&[f32]>, fr: &Frame, hits: &Hits, view: usize, i: usize, limit: f32, around: f32, row: bool, company: f32, prm: &TickParams) -> Option<Found> {
     let p = prm.order;
     let near = prm.rate as usize * 3 / 2000;
     let rise = hits.rise;
@@ -717,6 +725,9 @@ fn heal(x: &mut [f32], other: Option<&Vec<f32>>, fr: &Frame, hits: &Hits, view: 
             0.0
         }
     };
+    if diff.is_some_and(|d| both_walls::alike(x, d, i, prm.rate)) {
+        return None;
+    }
     let stands = limit * 10f32.powf(prm.isolation_db / 20.0);
     if stands < TOWERS * around && jump(at) > BOTH_JUMP && others.as_ref().is_some_and(|m| alike(&alone[at - rise..], &m[at - rise..], 2 * rise) > IN_STEP) {
         return None;

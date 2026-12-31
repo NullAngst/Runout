@@ -3,20 +3,28 @@
 //! holding up the project; applying is instant.
 
 use crate::audio::SourceAudio;
-use crate::chain::{Chain, Declick, Decrackle, Rumble, Speed};
+use crate::chain::{Chain, ChannelMode, ChannelModeKind, Declick, Decrackle, Rumble, Speed};
 use crate::channel_balance::{self, Bass};
-use crate::dsp::{declick, denoise::NoiseProfile, ticks};
-use crate::media::{Family, SideNaming};
+use crate::dsp::{declick, denoise::NoiseProfile, loudness, ticks};
+use crate::media::{Family, MediumPreset, SideNaming};
+use crate::mono_record::{self, Walls};
 use crate::project::Project;
 use crate::rotation::{self, Rotation};
 use crate::groove_noise::Levels;
-use crate::{auto, groove_noise};
+use crate::{auto, groove_noise, low_end};
 
 /// Edges per second and channel in the quietest music above which a record
 /// counts as crackly.
 const CRACKLY: f32 = 30.0;
-/// Surface noise above 300 Hz below which taking it down cannot be heard, dBFS.
+/// Surface noise above 300 Hz below which taking it down cannot be heard, dBFS,
+/// at the level it ends up at.
 const SILENT_GROOVE_DB: f32 = -70.0;
+/// How much easier it is heard next to a voice alone, dB: between the words
+/// there is nothing for it to hide behind.
+const ALONE_DB: f32 = 6.0;
+/// Where the rumble filter usually sits, and where there is no bass to lose.
+const RUMBLE_HZ: f32 = 20.0;
+pub const NO_BASS_HZ: f32 = 45.0;
 /// How far apart the channels may be before it is worth correcting, dB.
 const LEVEL_ENOUGH_DB: f32 = 0.3;
 
@@ -31,6 +39,12 @@ pub struct Found {
     pub edges: f32,
     /// Clicks in the quietest music, and how many of those reach past 17 kHz.
     pub clicks: (usize, usize),
+    /// How the two walls line up, for a mono record.
+    pub walls: Option<Walls>,
+    /// Nothing but rumble under 50 Hz, as on spoken word.
+    pub no_bass: bool,
+    /// Integrated loudness, LUFS.
+    pub loudness: Option<f32>,
 }
 
 impl Found {
@@ -49,6 +63,9 @@ pub fn measure(a: &SourceAudio) -> Found {
         clip_db: auto::detect_clipping(a),
         edges: edges(a, &levels),
         clicks: clicks(a, &levels),
+        walls: mono_record::measure(a),
+        no_bass: low_end::is_empty(a),
+        loudness: loudness::integrated(a),
     }
 }
 
@@ -121,15 +138,23 @@ pub fn set_decrackle(chain: &mut Chain, crackly: bool) {
     chain.decrackle = Decrackle { enabled: crackly, ..Default::default() };
 }
 
-/// Returns the level of the noise above 300 Hz.
-pub fn set_denoise(chain: &mut Chain, noise: Option<&NoiseProfile>) -> Option<f32> {
-    let l = noise.map(|n| n.level_above(300.0));
+/// How much a recording this loud gets lifted, dB: by leveling, or by whoever
+/// sits at the volume knob.
+pub fn lift(chain: &Chain, loudness: Option<f32>) -> f32 {
+    loudness.map_or(0.0, |l| (chain.level.target_lufs - l).max(0.0))
+}
+
+/// Returns the level of the noise above 300 Hz, `lift` dB up from where it is on
+/// the record. `alone`: a voice and no band around it.
+pub fn set_denoise(chain: &mut Chain, noise: Option<&NoiseProfile>, lift: f32, alone: bool) -> Option<f32> {
+    let level = noise.map(|n| n.level_above(300.0) + lift);
+    let l = level.map(|l| l + if alone { ALONE_DB } else { 0.0 });
     chain.denoise.enabled = l.is_some_and(|l| l > SILENT_GROOVE_DB);
     if let (true, Some(l)) = (chain.denoise.enabled, l) {
         chain.denoise.reduction_db = ((l + 78.0) / 2.5).clamp(3.0, 10.0).round();
         chain.denoise.smoothing_pct = 50.0;
     }
-    l
+    level
 }
 
 /// Balance from the bass, in tenths of a dB. False when the bass does not say.
@@ -138,6 +163,21 @@ pub fn set_balance(chain: &mut Chain, bass: Option<&Bass>) -> bool {
     chain.channel.balance_db = if b.left_db.abs() >= LEVEL_ENOUGH_DB { (b.left_db * 10.0).round() / 10.0 } else { 0.0 };
     chain.channel.enabled = chain.channel.swap || chain.channel.balance_db != 0.0 || chain.channel.azimuth_us != 0.0;
     true
+}
+
+/// A mono record is read from both walls of the groove. One that is not goes
+/// back to what its medium says.
+pub fn set_walls(chain: &mut Chain, medium: &MediumPreset, walls: Option<&Walls>) -> Option<String> {
+    let Some(w) = walls else {
+        if chain.channel_mode.both_walls() {
+            chain.channel_mode = medium.chain.channel_mode.clone();
+        }
+        return None;
+    };
+    chain.channel_mode = ChannelMode { enabled: true, mode: ChannelModeKind::BothWalls };
+    chain.channel.balance_db = (w.left_db * 10.0).round() / 10.0;
+    chain.channel.enabled = true;
+    Some("Both walls of the groove hold the same sound, so this is a mono recording: what is in one wall only is dirt and comes out. The export is mono.".into())
 }
 
 /// Point the side's speed at what the platter did.
@@ -171,7 +211,14 @@ pub fn apply(chain: &mut Chain, noise: &mut Option<NoiseProfile>, f: &Found) -> 
     }
 
     chain.rumble.enabled = true;
-    chain.rumble.freq_hz = chain.rumble.freq_hz.max(20.0);
+    if f.no_bass {
+        chain.rumble.freq_hz = chain.rumble.freq_hz.max(NO_BASS_HZ);
+        notes.push(format!("Nothing but rumble under 50 Hz: the rumble filter goes up to {:.0} Hz.", chain.rumble.freq_hz));
+    } else if chain.rumble.freq_hz == NO_BASS_HZ {
+        // that was for another record
+        chain.rumble.freq_hz = RUMBLE_HZ;
+    }
+    chain.rumble.freq_hz = chain.rumble.freq_hz.max(RUMBLE_HZ);
     chain.rumble.slope_db_oct = chain.rumble.slope_db_oct.max(24);
     chain.rumble.mono_below_hz = 0.0;
     // a record played as mono has no channels left to compare
@@ -188,9 +235,11 @@ pub fn apply(chain: &mut Chain, noise: &mut Option<NoiseProfile>, f: &Found) -> 
     }
 
     *noise = f.noise.clone();
-    notes.push(match set_denoise(chain, noise.as_ref()) {
-        Some(l) if chain.denoise.enabled => format!("Surface noise at {l:.0} dBFS: Denoise takes it down {:.0} dB.", chain.denoise.reduction_db),
-        Some(l) => format!("Surface noise at {l:.0} dBFS, too quiet to hear: Denoise is off."),
+    let up = lift(chain, f.loudness);
+    let once = if up >= 3.0 { " once the record is turned up to a normal loudness" } else { "" };
+    notes.push(match set_denoise(chain, noise.as_ref(), up, f.no_bass) {
+        Some(l) if chain.denoise.enabled => format!("Surface noise at {l:.0} dBFS{once}: Denoise takes it down {:.0} dB.", chain.denoise.reduction_db),
+        Some(l) => format!("Surface noise at {l:.0} dBFS{once}, too quiet to hear: Denoise is off."),
         None => "No bare groove in here to learn the noise from: Denoise is off. If you know where there is some, select it and press Learn.".into(),
     });
 
@@ -259,7 +308,8 @@ pub fn on_arrival(p: &Project) -> bool {
 /// The whole thing on a project: the stages every track uses, from this side.
 pub fn match_project(p: &mut Project, sid: u64, f: &Found) -> Vec<String> {
     let mut chain = p.chain.clone();
-    let complete = p.medium.preset.side_naming == SideNaming::Complete;
+    let medium = p.medium.preset.clone();
+    let complete = medium.side_naming == SideNaming::Complete;
     let Some(s) = p.source_mut(sid) else { return Vec::new() };
     if let (true, Some(r)) = (complete, &f.rotation) {
         // it does not say what speed the records are for, so they do
@@ -268,6 +318,10 @@ pub fn match_project(p: &mut Project, sid: u64, f: &Found) -> Vec<String> {
     }
     let mut notes = f.rotation.as_ref().map(|r| rotation_notes(r, s.fx.speed.captured)).unwrap_or_default();
     s.fx.analysis.rotation = f.rotation.clone();
+    notes.extend(set_walls(&mut chain, &medium, f.walls.as_ref()));
+    if let Some(w) = &f.walls {
+        s.fx.analysis.set_azimuth(sid, Some(w.lag.clone()));
+    }
     notes.extend(apply(&mut chain, &mut s.fx.noise, f));
     p.chain = chain;
     notes

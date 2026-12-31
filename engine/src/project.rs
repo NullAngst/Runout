@@ -425,8 +425,14 @@ impl Project {
     pub fn gain_for(&self, t: &Track) -> crate::level::Gain {
         let chain = self.effective_chain(t);
         let Some(an) = &t.analysis else { return Default::default() };
-        let album = if chain.level.mode == crate::chain::LevelMode::Album { self.album_lufs() } else { None };
+        let album = if chain.level.mode == crate::chain::LevelMode::Album { self.album() } else { None };
         crate::level::gain_for(&chain.level, &an.before, album)
+    }
+
+    fn album(&self) -> Option<crate::level::Album> {
+        // tracks that are not leveled do not hold the others back
+        let peaks = self.tracks.iter().filter(|t| self.effective_chain(t).level.enabled).filter_map(|t| t.analysis.as_ref()).map(|a| a.before.true_peak);
+        Some(crate::level::Album { lufs: self.album_lufs()?, true_peak: peaks.fold(f32::MIN, f32::max) })
     }
 
     pub fn album_lufs(&self) -> Option<f32> {

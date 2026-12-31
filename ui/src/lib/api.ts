@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 export type LevelMode = 'track' | 'album';
 export type Family = 'vinyl' | 'cassette' | 'cartridge' | 'reel' | 'video' | 'digital' | 'generic';
 export type SpeedUnit = 'rpm' | 'cms' | 'ips' | 'none';
-export type ChannelModeKind = 'stereo' | 'mono_sum' | 'mono_left' | 'mono_right' | 'best_auto';
+export type ChannelModeKind = 'stereo' | 'mono_sum' | 'mono_left' | 'mono_right' | 'best_auto' | 'both_walls';
 export type SplitMode = 'absolute' | 'noise_floor' | 'program_change' | 'fixed_length';
 export type ExportKind = 'album' | 'mixtape' | 'recording';
 export type SideNaming = 'side_ab' | 'program' | 'reel' | 'tape' | 'complete';

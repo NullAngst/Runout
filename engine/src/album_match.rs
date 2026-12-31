@@ -8,6 +8,7 @@
 use crate::audio::SourceAudio;
 use crate::channel_balance::Bass;
 use crate::media::SideNaming;
+use crate::mono_record::Walls;
 use crate::project::Project;
 use crate::rotation::Rotation;
 use crate::tune::{self, Found};
@@ -55,6 +56,10 @@ pub fn together(found: &[&Found]) -> Found {
         clip_db: found.iter().filter_map(|f| f.clip_db).max_by(f32::total_cmp),
         edges: middle(found.iter().map(|f| f.edges).collect()).unwrap_or(0.0),
         clicks: found.iter().fold((0, 0), |n, f| (n.0 + f.clicks.0, n.1 + f.clicks.1)),
+        no_bass: found.iter().all(|f| f.no_bass),
+        loudness: middle(found.iter().filter_map(|f| f.loudness).collect()),
+        // one stereo song and the record stays stereo
+        walls: found.iter().map(|f| f.walls.clone()).collect::<Option<Vec<_>>>().and_then(|w| Some(Walls { left_db: middle(w.iter().map(|w| w.left_db).collect())?, lag: Default::default() })),
     }
 }
 
@@ -72,6 +77,7 @@ pub fn apply(p: &mut Project, found: &[(u64, Found)]) -> Vec<String> {
     }
     let mut chain = p.chain.clone();
     let mut noise = None;
+    notes.extend(tune::set_walls(&mut chain, &p.medium.preset, all.walls.as_ref()));
     notes.extend(tune::apply(&mut chain, &mut noise, &all));
     let floor = noise.as_ref().map(|n| n.level_above(300.0));
     for (sid, f) in found {
@@ -81,6 +87,9 @@ pub fn apply(p: &mut Project, found: &[(u64, Found)]) -> Vec<String> {
             s.fx.speed.correct = r.nominal;
         }
         s.fx.analysis.rotation = f.rotation.clone();
+        if let (Some(_), Some(w)) = (&all.walls, &f.walls) {
+            s.fx.analysis.set_azimuth(*sid, Some(w.lag.clone()));
+        }
         let own = f.noise.as_ref().filter(|n| floor.is_some_and(|l| n.level_above(300.0) < l + SAME_GROOVE_DB));
         s.fx.noise = own.or(noise.as_ref()).cloned();
     }

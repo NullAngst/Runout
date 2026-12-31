@@ -163,6 +163,7 @@
             onchange={(e) => edit('Channel mode', (p) => { const v = (e.target as HTMLSelectElement).value as any; p.chain.channel_mode.mode = v; p.chain.channel_mode.enabled = v !== 'stereo'; })}>
             <option value="stereo">Stereo</option><option value="mono_sum">Mono, sum</option><option value="mono_left">Mono, left</option>
             <option value="mono_right">Mono, right</option><option value="best_auto">Best channel auto</option>
+            {#if m.family === 'vinyl' || p.chain.channel_mode.mode === 'both_walls'}<option value="both_walls">Mono, both walls</option>{/if}
           </select>
 
           <span class="lab">Playback EQ</span>

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026.12.31 - v1.8.0 - Mono records are read from both walls of the groove
+
+* New channel mode for vinyl: Mono, both walls. A mono record has the same sound in both walls of the groove, and most of its clicks are in one of them only. Whatever differs between the channels comes out, spot by spot, so the wall that is clean at that moment is the one you hear. It works under a loud voice too, and what is in both walls stays
+* Match to this record knows a mono recording when it sees one, on every vinyl medium, and switches that on. The export is a mono file then. A record with even one stereo song on it stays stereo
+* It lines the two walls up before comparing them. A cartridge that sits a hair crooked hears one wall some microseconds late, and that drifts as the arm swings in, so it is measured all along the side
+* Declick and Decrackle leave the consonants alone on a mono record. A T or a K starts as sharp as a click, and they used to take the edge off. It is in both walls alike and dirt is not, so now they check
+* Decrackle leaves alone what is in both channels alike on stereo records as well, like a voice or a snare in the middle. On a crackly record it was taking a dB or more off one loud consonant in six. The crackle still goes
+* Match to this record judges the surface noise at the loudness the record ends up at. A quiet one gets turned up, by leveling or at the amp, and its noise with it, so noise it called too quiet to hear was not. Next to a voice alone Denoise goes on sooner than under a band
+* When nothing is recorded under 50 Hz, like on spoken word, Match raises the rumble filter from 20 to 45 Hz
+* Listen to removed plays the dirt that was in one wall only, too
+* Album mode gives every track the same gain. When one song's peaks ran into the limiter cap, only that song was held back, and the levels between songs changed after all. Now the tallest peak on the album decides for all of them
+* Mono files are measured the way they play, on both speakers. They read 3 dB low and came out 3 dB louder than stereo ones. EXPECT NEW MONO EXPORTS WITH LEVELING ON TO BE 3 dB QUIETER THAN OLD ONES
+* `runout analyze` says whether a record is mono
+* Projects keep their settings. FOR ONE YOU ALREADY HAVE, press Match to this record in the Clean step and export it again
+
 ## 2026.12.26 - v1.7.0 - Every record gets measured, and drums and snaps keep their attack
 
 * Picking a condition no longer turns off Match to this record. With Clean modern pressing, Light wear or Played-to-death 70s LP picked for a new project, nothing got measured, and Declick ran the old way: it repaired every sharp edge, music included. On songs with drums and close vocals that took 3 dB or more off three to six attacks in ten. A condition says how worn the record looks. It is measured on import now whatever you picked. A condition you saved yourself is still used as it is

@@ -1,4 +1,5 @@
 pub mod biquad;
+pub mod both_walls;
 pub mod declick;
 pub mod denoise;
 pub mod limiter;
