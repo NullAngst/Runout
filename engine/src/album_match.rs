@@ -56,6 +56,8 @@ pub fn together(found: &[&Found]) -> Found {
         clip_db: found.iter().filter_map(|f| f.clip_db).max_by(f32::total_cmp),
         edges: middle(found.iter().map(|f| f.edges).collect()).unwrap_or(0.0),
         clicks: found.iter().fold((0, 0), |n, f| (n.0 + f.clicks.0, n.1 + f.clicks.1)),
+        no_bass: found.iter().all(|f| f.no_bass),
+        loudness: middle(found.iter().filter_map(|f| f.loudness).collect()),
         // one stereo song and the record stays stereo
         walls: found.iter().map(|f| f.walls.clone()).collect::<Option<Vec<_>>>().and_then(|w| Some(Walls { left_db: middle(w.iter().map(|w| w.left_db).collect())?, lag: Default::default() })),
     }

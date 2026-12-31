@@ -10,7 +10,7 @@ use runout_engine::audio::{self, SourceAudio};
 use runout_engine::chain::{Chain, ChannelModeKind, Repair};
 use runout_engine::media::{self, CapturePath, DeckProfile, Family, MediumPreset};
 use runout_engine::project::{self, ImportItem, Project, SourceKind, AUTOSAVE_FILE, PROJECT_FILE};
-use runout_engine::{album_match, auto, batch, channel_balance, export, import_tags, ops, presets, render, rotation, tiles, tune};
+use runout_engine::{album_match, auto, batch, channel_balance, export, import_tags, mono_record, ops, presets, render, rotation, tiles, tune};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -654,6 +654,7 @@ fn analysis_source(p: &Project, inner: &Inner, track_id: Option<u64>) -> Option<
 pub fn auto_stage(st: State<'_, App>, stage: String, track_id: Option<u64>) -> R<ProjectView> {
     edit(&st, &format!("Auto {stage}"), |p, inner| {
         let (sid, a) = analysis_source(p, inner, track_id).ok_or("add some audio first")?;
+        let walls = if stage == "channel_mode" { mono_record::measure(&a) } else { None };
         match stage.as_str() {
             "rumble" => auto::auto_rumble(&a, chain_of(p, track_id)),
             "hum" => {
@@ -684,7 +685,7 @@ pub fn auto_stage(st: State<'_, App>, stage: String, track_id: Option<u64>) -> R
                     s.fx.noise = prof;
                 }
                 let fx = p.source(sid).map(|s| s.fx.clone()).unwrap_or_default();
-                auto::auto_denoise(&fx, chain_of(p, track_id));
+                auto::auto_denoise(&a, &fx, chain_of(p, track_id));
             }
             "channel" => {
                 if p.medium.preset.family == Family::Vinyl {
@@ -758,6 +759,12 @@ pub fn auto_stage(st: State<'_, App>, stage: String, track_id: Option<u64>) -> R
                 ch.azimuth.mode = runout_engine::chain::AzimuthMode::Auto;
                 ch.azimuth.static_us = (mean * 10.0).round() / 10.0;
                 let _ = stat;
+            }
+            // a mono record has the same in both walls of the groove
+            "channel_mode" if p.medium.preset.family == Family::Vinyl && walls.is_some() => {
+                let medium = p.medium.preset.clone();
+                tune::set_walls(chain_of(p, track_id), &medium, walls.as_ref());
+                p.source_mut(sid).ok_or("no side")?.fx.analysis.set_azimuth(sid, walls.map(|w| w.lag));
             }
             "channel_mode" => {
                 let b = auto::best_channel(&a);

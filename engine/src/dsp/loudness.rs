@@ -19,6 +19,18 @@ pub fn meter(channels: u32, rate: u32) -> Option<EbuR128> {
     EbuR128::new(channels, rate, Mode::I | Mode::LRA | Mode::TRUE_PEAK | Mode::SAMPLE_PEAK | Mode::M | Mode::S).ok()
 }
 
+/// Integrated loudness of a whole recording, LUFS, a stretch at a time. None
+/// when it is silent.
+pub fn integrated(a: &crate::audio::SourceAudio) -> Option<f32> {
+    let mut m = EbuR128::new(a.channels as u32, a.rate, Mode::I).ok()?;
+    let block = a.rate as usize * 10;
+    for at in (0..a.frames).step_by(block) {
+        let to = (at + block).min(a.frames);
+        feed(&mut m, &a.read(at as i64, to as i64), 0, to - at);
+    }
+    m.loudness_global().ok().filter(|l| l.is_finite()).map(|l| l as f32)
+}
+
 pub fn feed(m: &mut EbuR128, ch: &[Vec<f32>], from: usize, to: usize) {
     let refs: Vec<&[f32]> = ch.iter().map(|c| &c[from..to]).collect();
     let _ = m.add_frames_planar_f32(&refs);

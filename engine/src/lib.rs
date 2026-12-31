@@ -18,6 +18,7 @@ pub mod groove_noise;
 pub mod import_tags;
 pub mod info_file;
 pub mod level;
+pub mod low_end;
 pub mod media;
 pub mod mono_record;
 pub mod ops;

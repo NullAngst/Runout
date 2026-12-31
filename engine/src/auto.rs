@@ -291,12 +291,19 @@ pub fn auto_decrackle(src: &SourceAudio, chain: &mut Chain) {
 pub fn auto_rumble(src: &SourceAudio, chain: &mut Chain) {
     let r = rumble_ratio(src);
     chain.rumble.enabled = true;
-    chain.rumble.freq_hz = if r > 0.0 { 30.0 } else { 20.0 };
+    chain.rumble.freq_hz = if crate::low_end::is_empty(src) {
+        tune::NO_BASS_HZ
+    } else if r > 0.0 {
+        30.0
+    } else {
+        20.0
+    };
     chain.rumble.slope_db_oct = if r > 0.0 { 36 } else { 24 };
 }
 
-pub fn auto_denoise(fx: &SourceFx, chain: &mut Chain) {
-    tune::set_denoise(chain, fx.noise.as_ref());
+pub fn auto_denoise(src: &SourceAudio, fx: &SourceFx, chain: &mut Chain) {
+    let up = tune::lift(chain, crate::dsp::loudness::integrated(src));
+    tune::set_denoise(chain, fx.noise.as_ref(), up, crate::low_end::is_empty(src));
 }
 
 /// Split threshold: 10 dB above the surface noise between songs.
