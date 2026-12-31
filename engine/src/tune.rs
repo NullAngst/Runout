@@ -138,9 +138,10 @@ pub fn set_decrackle(chain: &mut Chain, crackly: bool) {
     chain.decrackle = Decrackle { enabled: crackly, ..Default::default() };
 }
 
-/// How much leveling is going to lift a recording this loud, dB.
+/// How much a recording this loud gets lifted, dB: by leveling, or by whoever
+/// sits at the volume knob.
 pub fn lift(chain: &Chain, loudness: Option<f32>) -> f32 {
-    loudness.filter(|_| chain.level.enabled).map_or(0.0, |l| (chain.level.target_lufs - l).max(0.0))
+    loudness.map_or(0.0, |l| (chain.level.target_lufs - l).max(0.0))
 }
 
 /// Returns the level of the noise above 300 Hz, `lift` dB up from where it is on
@@ -235,7 +236,7 @@ pub fn apply(chain: &mut Chain, noise: &mut Option<NoiseProfile>, f: &Found) -> 
 
     *noise = f.noise.clone();
     let up = lift(chain, f.loudness);
-    let once = if up >= 3.0 { " once it is leveled" } else { "" };
+    let once = if up >= 3.0 { " once the record is turned up to a normal loudness" } else { "" };
     notes.push(match set_denoise(chain, noise.as_ref(), up, f.no_bass) {
         Some(l) if chain.denoise.enabled => format!("Surface noise at {l:.0} dBFS{once}: Denoise takes it down {:.0} dB.", chain.denoise.reduction_db),
         Some(l) => format!("Surface noise at {l:.0} dBFS{once}, too quiet to hear: Denoise is off."),

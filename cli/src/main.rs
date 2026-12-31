@@ -358,6 +358,9 @@ fn analyze(args: &[String]) -> Result<(), String> {
         if let Some(b) = runout_engine::channel_balance::from_bass(&a) {
             println!("  left {:+.1} dB against right, from the bass", b.left_db);
         }
+        if let Some(w) = runout_engine::mono_record::measure(&a) {
+            println!("  mono record: both groove walls hold the same sound, left {:+.1} dB against right, {:.0} us apart", w.left_db, w.lag.mean().abs());
+        }
         match auto::detect_hum(&a) {
             Some(f) => println!("  hum at {f} Hz"),
             None => println!("  no mains hum found"),

@@ -296,7 +296,7 @@
     {:else if st === 'channel_mode'}
       {@const best = src?.fx.analysis?.best_channel}
       <StageCard title="Channel mode" enabled={c.channel_mode.enabled} tip="Mono sources: sum the channels, or keep the better one. Mono exports are 1-channel FLAC."
-        onToggle={(on) => ch('Channel mode', (c) => (c.channel_mode.enabled = on))} onAuto={() => auto('channel_mode', 'Best channel measured.')}>
+        onToggle={(on) => ch('Channel mode', (c) => (c.channel_mode.enabled = on))} onAuto={() => auto('channel_mode', vinyl ? 'Channels compared.' : 'Best channel measured.')}>
         <label class="row"><span class="lab">Mode</span>
           <select class="grow" value={c.channel_mode.mode} onchange={(e) => ch('Channel mode', (c) => (c.channel_mode.mode = (e.target as HTMLSelectElement).value as any))}>
             <option value="stereo">Stereo</option>
@@ -304,7 +304,11 @@
             <option value="mono_left">Mono, left only</option>
             <option value="mono_right">Mono, right only</option>
             <option value="best_auto" title="Compares noise floor and dropouts per channel: uses the better one, or sums when they are close">Best channel auto</option>
+            {#if vinyl || c.channel_mode.mode === 'both_walls'}<option value="both_walls" title="For mono records: both walls of the groove hold the same sound, so what is in one of them only is dirt and comes out">Mono, both walls</option>{/if}
           </select></label>
+        {#if c.channel_mode.mode === 'both_walls'}
+          <p class="small muted">{src?.fx.analysis?.azimuth_curve ? 'The two walls are lined up. Declick and Decrackle leave alone what is in both.' : 'Press Auto to line the two walls up.'} ONLY FOR MONO RECORDS: on a stereo one it takes music out.</p>
+        {/if}
         {#if c.channel_mode.mode === 'best_auto'}
           <p class="small muted">{best != null ? `Best channel: ${bestName[best]}.` : 'Measured by Auto or Analyze.'}</p>
         {/if}
