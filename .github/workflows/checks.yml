@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # by hand, to check main against the current packages (see maintenance.md)
+  workflow_dispatch:
 
 jobs:
   checks:

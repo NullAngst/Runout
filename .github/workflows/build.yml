@@ -1,5 +1,6 @@
 # Builds the AppImage and attaches it to an existing release, with the
-# release notes taken from that version's entry in CHANGELOG.md.
+# release notes taken from CHANGELOG.md: that version's entry, and every entry
+# below it down to the previous full release.
 # Run it by hand: Actions > Build AppImage > Run workflow > pick the release
 # tag under "Use workflow from". It never runs on a push or a tag push.
 name: Build AppImage
@@ -28,6 +29,12 @@ jobs:
           fi
           printf 'Building for release %s\n' "$GITHUB_REF_NAME"
 
+      - uses: actions/checkout@v4
+
+      - name: Check CHANGELOG.md has an entry for this tag
+        # now, and not after ten minutes of building
+        run: bash tools/release_notes.sh "$GITHUB_REF_NAME"
+
   appimage:
     needs: preflight
     # The oldest Ubuntu runner GitHub still offers, since the AppImage only runs
@@ -42,8 +49,8 @@ jobs:
         # so the app, the AppImage and the reports can never say another one
         run: |
           v=$(printf '%s\n' "$GITHUB_REF_NAME" | sed 's/^[vV]//')
-          if ! printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            printf 'The tag %s is not a version like v1.4.0. Make the release again with a tag like that.\n' "$GITHUB_REF_NAME" >&2
+          if ! printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'; then
+            printf 'The tag %s is not a version like v1.4.0, or v1.4.0-rc1 for a test release. Make the release again with a tag like that.\n' "$GITHUB_REF_NAME" >&2
             exit 1
           fi
           sed -i "s/^version = \".*\"/version = \"$v\"/" engine/Cargo.toml cli/Cargo.toml app/Cargo.toml
@@ -79,14 +86,7 @@ jobs:
         run: cargo run --release -p runout -- --self-test
 
       - name: Release notes from CHANGELOG.md
-        # the newest entry: from the first dated heading up to the next one
-        run: |
-          awk '/^## [0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9] - /{n++} n==1' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
-            printf 'CHANGELOG.md has no dated entry to use as release notes.\n' >&2
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/notes.md"
+        run: bash tools/release_notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
 
       - name: Attach to the release
         env:
